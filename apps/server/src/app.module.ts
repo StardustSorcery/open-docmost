@@ -32,6 +32,7 @@ import { ThrottleModule } from './integrations/throttle/throttle.module';
 import { OutboundModule } from './integrations/outbound/outbound.module';
 import { EncryptionModule } from './integrations/encryption/encryption.module';
 import { OpenSsoModule } from './open-sso/open-sso.module';
+import { OpenMcpModule } from './open-mcp/open-mcp.module';
 
 const enterpriseModules = [];
 try {
@@ -104,6 +105,7 @@ try {
     ThrottleModule,
     OutboundModule,
     OpenSsoModule,
+    OpenMcpModule,
     ...enterpriseModules,
   ],
   controllers: [AppController],
