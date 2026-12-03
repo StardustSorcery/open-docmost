@@ -1,0 +1,26 @@
+import { Module } from '@nestjs/common';
+import { TokenModule } from '../../core/auth/token.module';
+import { CommentModule } from '../../core/comment/comment.module';
+import { PageModule } from '../../core/page/page.module';
+import { SearchModule } from '../../core/search/search.module';
+import { SpaceModule } from '../../core/space/space.module';
+import { WorkspaceModule } from '../../core/workspace/workspace.module';
+import { OpenMcpController } from './controllers/open-mcp.controller';
+import { OpenMcpAuthService } from './services/open-mcp-auth.service';
+import { OpenMcpServerFactory } from './services/open-mcp-server.factory';
+import { OpenMcpToolsService } from './services/open-mcp-tools.service';
+
+@Module({
+  imports: [
+    PageModule,
+    SpaceModule,
+    CommentModule,
+    SearchModule,
+    WorkspaceModule,
+    TokenModule,
+  ],
+  controllers: [OpenMcpController],
+  providers: [OpenMcpAuthService, OpenMcpToolsService, OpenMcpServerFactory],
+  exports: [OpenMcpAuthService, OpenMcpToolsService, OpenMcpServerFactory],
+})
+export class OpenMcpServerModule {}
