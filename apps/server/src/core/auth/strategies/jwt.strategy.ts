@@ -13,8 +13,17 @@ import { UserRepo } from '@docmost/db/repos/user/user.repo';
 import { UserSessionRepo } from '@docmost/db/repos/session/user-session.repo';
 import { SessionActivityService } from '../../session/session-activity.service';
 import { FastifyRequest } from 'fastify';
-import { extractBearerTokenFromHeader, isUserDisabled } from '../../../common/helpers';
+import {
+  extractBearerTokenFromHeader,
+  isUserDisabled,
+} from '../../../common/helpers';
 import { ModuleRef } from '@nestjs/core';
+import {
+  IOpenApiKeyValidator,
+  IOpenOAuthValidator,
+  OPEN_API_KEY_VALIDATOR,
+  OPEN_OAUTH_VALIDATOR,
+} from '../../../open-mcp/open-mcp.interfaces';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
@@ -85,11 +94,19 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
     if ((payload as JwtPayload).sessionId) {
       const sessionId = (payload as JwtPayload).sessionId;
       const session = await this.userSessionRepo.findActiveById(sessionId);
-      if (!session || session.userId !== payload.sub || session.workspaceId !== payload.workspaceId) {
+      if (
+        !session ||
+        session.userId !== payload.sub ||
+        session.workspaceId !== payload.workspaceId
+      ) {
         throw new UnauthorizedException();
       }
       req.raw.sessionId = sessionId;
-      this.sessionActivityService.trackActivity(sessionId, payload.sub, payload.workspaceId);
+      this.sessionActivityService.trackActivity(
+        sessionId,
+        payload.sub,
+        payload.workspaceId,
+      );
     }
 
     return { user, workspace, authType: JwtType.ACCESS };
@@ -116,6 +133,20 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       });
 
       return ApiKeyService.validateApiKey(payload);
+    }
+
+    let openApiKeyValidator: IOpenApiKeyValidator | undefined;
+    try {
+      openApiKeyValidator = this.moduleRef.get<IOpenApiKeyValidator>(
+        OPEN_API_KEY_VALIDATOR,
+        { strict: false },
+      );
+    } catch {
+      openApiKeyValidator = undefined;
+    }
+
+    if (openApiKeyValidator) {
+      return openApiKeyValidator.validateApiKey(payload);
     }
 
     throw new UnauthorizedException('Enterprise API Key module missing');
@@ -147,6 +178,23 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       return OAuthStrategyService.validateOAuthToken(payload, {
         workspaceId: req.raw.workspaceId,
         host: req.raw.headers?.host ?? req.headers?.host,
+      });
+    }
+
+    let openOAuthValidator: IOpenOAuthValidator | undefined;
+    try {
+      openOAuthValidator = this.moduleRef.get<IOpenOAuthValidator>(
+        OPEN_OAUTH_VALIDATOR,
+        { strict: false },
+      );
+    } catch {
+      openOAuthValidator = undefined;
+    }
+
+    if (openOAuthValidator) {
+      return openOAuthValidator.validateOAuthToken(payload, {
+        workspaceId: req.raw?.workspaceId,
+        host: req.raw?.headers?.host ?? req.headers?.host,
       });
     }
 
