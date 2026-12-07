@@ -2,6 +2,15 @@ import { Injectable } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { EnvironmentService } from './environment.service';
 
+export const OPEN_SOURCE_FEATURES = [
+  'sso:custom',
+  'mcp',
+  'mcp:controls',
+  'api:keys',
+  'oauth',
+  'security:settings',
+] as const;
+
 @Injectable()
 export class LicenseCheckService {
   constructor(
@@ -27,15 +36,15 @@ export class LicenseCheckService {
   }
 
   hasFeature(licenseKey: string, feature: string, plan?: string): boolean {
-    if (feature === 'sso:custom') {
+    if ((OPEN_SOURCE_FEATURES as readonly string[]).includes(feature)) {
       return true;
     }
 
     if (this.environmentService.isCloud()) {
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { getFeaturesForCloudPlan } = require('../../ee/licence/feature-registry');
-        return getFeaturesForCloudPlan(plan).has(feature);
+        const featureRegistry = require('../../ee/licence/feature-registry');
+        return featureRegistry.getFeaturesForCloudPlan(plan).has(feature);
       } catch {
         return false;
       }
@@ -54,7 +63,7 @@ export class LicenseCheckService {
   }
 
   getFeatures(licenseKey: string): string[] {
-    const baseFeatures = ['sso:custom'];
+    const baseFeatures: string[] = [...OPEN_SOURCE_FEATURES];
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const LicenseModule = require('../../ee/licence/license.service');
@@ -69,13 +78,16 @@ export class LicenseCheckService {
   }
 
   resolveFeatures(licenseKey: string, plan: string): string[] {
-    const baseFeatures = ['sso:custom'];
+    const baseFeatures: string[] = [...OPEN_SOURCE_FEATURES];
     if (this.environmentService.isCloud()) {
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { getFeaturesForCloudPlan } = require('../../ee/licence/feature-registry');
+        const featureRegistry = require('../../ee/licence/feature-registry');
         return Array.from(
-          new Set([...getFeaturesForCloudPlan(plan), ...baseFeatures]),
+          new Set([
+            ...featureRegistry.getFeaturesForCloudPlan(plan),
+            ...baseFeatures,
+          ]),
         );
       } catch {
         return baseFeatures;
