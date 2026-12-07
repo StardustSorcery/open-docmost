@@ -242,3 +242,11 @@ All Write tools carry MCP annotations `{ readOnlyHint: false, destructiveHint: f
 - **`401 Unauthorized` (`OAuth authentication is enforced for MCP in this workspace`)**: Your workspace admin enabled **Enforce OAuth**. Remove the static `Authorization: Bearer <API_KEY>` header and authenticate via OAuth 2.1 instead.
 - **`Error (insufficient_scope)` when calling `create_page` / `update_page`**: Your OAuth connection was authorized in read-only mode (`scope: "read"`). Revoke the app under **Settings > My Account > API keys > Authorized apps** and reconnect with **Write** enabled.
 - **`406 Not Acceptable` on manual `curl` tests against `/mcp`**: Per the MCP Streamable HTTP specification, requests to `POST /mcp` must include `Accept: application/json, text/event-stream` and `Content-Type: application/json`.
+
+---
+
+## 参考リンク (References)
+
+- **参考仕様（本家 Docmost Enterprise 版ドキュメント）**: [Docmost MCP Documentation (`https://docmost.com/docs/mcp`)](https://docmost.com/docs/mcp)
+  - ※ 上記リンクは本家 Docmost Enterprise 版における公開仕様の参考引用です。`open-docmost` の MCP サーバー・OAuth 2.1・個人 API キー機能は、プロプライエタリな `ee/` コードを一切参照・改変せず公開仕様および標準 RFC のみから独自にクリーンルーム実装された **GNU AGPL-3.0** 実装です（詳細は [ADR-0001](../v1-1-0/adr-0001-open-mcp-architecture.md) を参照）。
+  - *Note: Upstream Docmost's public MCP documentation is cited strictly as an external specification reference. `open-docmost` provides an independent, clean-room GNU AGPL-3.0 implementation built without reading, copying, or modifying any `ee/` source files.*

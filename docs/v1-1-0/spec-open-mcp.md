@@ -89,6 +89,18 @@ Only the integration stage modifies existing core files (plus their colocated `.
    - `AppModule` imports `OpenMcpModule` right after `OpenSsoModule`.
    - Note: `apps/server/src/main.ts` already excludes `'mcp'`, `'.well-known/oauth-authorization-server'`, `'.well-known/oauth-protected-resource'`, and `'.well-known/oauth-protected-resource/mcp'` from the `/api` global prefix, and `@nestjs/platform-fastify`'s `registerParserMiddleware` already parses `application/x-www-form-urlencoded` into `req.body`. No `main.ts` edit is required.
 
+### 1.2 Client Clean-Room Documentation Link Override (`apps/client/src/open-mcp/`)
+
+To point workspace administrators and users from `/settings/ai/mcp` and `/settings/account/api-keys` to this repository's operational guide without touching any file under `apps/client/src/ee/*`:
+
+1. **`apps/client/src/open-mcp/open-doc-link-mapper.tsx`** (tested by `open-doc-link-mapper.test.tsx`):
+   - Renders `null` and uses an initial `useEffect` DOM scan, a `MutationObserver` on `document.body` (`childList` + `subtree` for lazy-loaded settings views), and a delegated capture-phase `click` safety fallback to rewrite `<a href="https://docmost.com/docs/user-guide/mcp">` and `<a href="https://docmost.com/docs/mcp">` (with or without trailing slash) to `https://github.com/StardustSorcery/open-docmost/blob/main/docs/guides/guide-open-mcp.md`.
+   - Leaves all unrelated external and internal `<a>` elements untouched.
+2. **`apps/client/src/App.tsx`**:
+   - Mounts `<OpenDocLinkMapper />` at the root of `<App />` outside `src/ee/`.
+3. **Locale Labels (`apps/client/public/locales/{en-US,ja-JP}/translation.json`)**:
+   - Updates key `"View the <anchor>MCP documentation</anchor>."` to `"View the <anchor>open-docmost MCP documentation</anchor>."` (`en-US`) and `"<anchor>open-docmost の MCP ドキュメント</anchor>をご覧ください。"` (`ja-JP`), while `docs/guides/guide-open-mcp.md` cites upstream `https://docmost.com/docs/mcp` at the bottom explicitly as an external specification reference.
+
 ---
 
 ## 2. Shared Frozen Contract (`open-mcp.interfaces.ts`)

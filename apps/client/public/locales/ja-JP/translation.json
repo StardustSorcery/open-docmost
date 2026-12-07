@@ -755,7 +755,7 @@
   "Learn more": "詳細を見る",
   "Manage API keys for all users in the workspace. View the <anchor>API documentation</anchor> for usage details.": "ワークスペース内のすべてのユーザーのAPIキーを管理します。利用方法の詳細は<anchor>APIドキュメント</anchor>をご覧ください。",
   "View the <anchor>API documentation</anchor> for usage details.": "利用方法の詳細は<anchor>APIドキュメント</anchor>をご覧ください。",
-  "View the <anchor>MCP documentation</anchor>.": "<anchor>MCPドキュメント</anchor>をご覧ください。",
+  "View the <anchor>MCP documentation</anchor>.": "<anchor>open-docmost の MCP ドキュメント</anchor>をご覧ください。",
   "Sources": "ソース",
   "AI Answers not available for attachments": "添付ファイルにはAI回答を利用できません",
   "No answer available": "回答がありません",
