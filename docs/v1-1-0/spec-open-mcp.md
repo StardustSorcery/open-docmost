@@ -232,7 +232,7 @@ To point workspace administrators and users from `/settings/ai/mcp` and `/settin
     };
     ```
     Signed with `APP_SECRET` (`expiresIn: 3600` — note: do **not** hardcode `issuer: 'Docmost'` in `signOptions` if `payload.iss` is already set, or omit `issuer` option when calling `jwtService.sign` since `jsonwebtoken` rejects having both `payload.iss` and `options.issuer`! Specifically, sign without `issuer` override or pass `{ secret: appSecret, expiresIn: 3600 }` on a dedicated `JwtService` / `jsonwebtoken.sign` so `iss: baseUrl` is preserved cleanly!).
-  - Refresh Token TTL: **30 days** (`2_592_000` seconds), rotated on every `grant_type=refresh_token` exchange.
+  - Refresh Token TTL: **30 days** (`2_592_000` seconds), rotated on `grant_type=refresh_token` exchange, with a **30-second multi-process rotation grace window** (`REFRESH_ROTATION_GRACE_MS = 30_000`) serialized under a per-grant `FOR UPDATE` transaction lock so concurrent processes sharing an OAuth token store can refresh simultaneously without triggering false-positive replay revocation.
   - Grant Inactivity Limit: **30 days** — if `const lastActive = grant.lastUsedAt ?? grant.createdAt` is older than `now - 30 days`, the grant is treated as expired/inactive (revoking the grant & rejecting token validation/refresh).
 
 > [!IMPORTANT]
@@ -325,8 +325,8 @@ To point workspace administrators and users from `/settings/ai/mcp` and `/settin
 - Accepts **both** `application/x-www-form-urlencoded` and `application/json` (Fastify's parser populates `req.body` as a key-value object for both). Also supports `Authorization: Basic base64(urlEncode(client_id):urlEncode(client_secret))` for `client_secret_basic` client authentication.
 - Sets header `Cache-Control: no-store` and `Pragma: no-cache`.
 - **Client Authentication**:
-  - Look up `oauthClients` by `client_id` (`workspaceId`, `deletedAt IS NULL`); if missing, `401 { error: 'invalid_client' }`.
-  - If `client.tokenEndpointAuthMethod !== 'none'`, verify `client_secret` digest against `client.secretHash` via `timingSafeEqual`; if invalid/missing, `401 { error: 'invalid_client' }`.
+  - When `client_id`, `client_secret`, or `Authorization: Basic ...` is provided (and always on `grant_type=authorization_code`): look up `oauthClients` by `client_id` (`workspaceId`, `deletedAt IS NULL`); if missing, `401 { error: 'invalid_client' }`. If `client.tokenEndpointAuthMethod !== 'none'`, verify `client_secret` digest against `client.secretHash` via `timingSafeEqual`; if invalid/missing, `401 { error: 'invalid_client' }`.
+  - **RFC 6749 §6 Public-Client Refresh Without `client_id`**: When `grant_type === 'refresh_token'` and neither `client_id`, `client_secret`, nor `Authorization` header is supplied, resolve `tokenRow` (`sha256Hex(refresh_token)` + `workspaceId`) -> `grant` -> `client`, and permit client resolution **only** when `client.tokenEndpointAuthMethod === 'none'` (confidential clients omitting credentials still fail with `401 { error: 'invalid_client' }`).
 - **Branch A: `grant_type === 'authorization_code'`**:
   1. Require `code` and `code_verifier` (else `400 { error: 'invalid_request' }`).
   2. Look up `oauthAuthorizationCodes` by `codeHash = sha256Hex(code)` and `workspaceId`.
@@ -349,14 +349,18 @@ To point workspace administrators and users from `/settings/ai/mcp` and `/settin
       ```
 - **Branch B: `grant_type === 'refresh_token'`**:
   1. Require `refresh_token` (else `400 { error: 'invalid_request' }`).
-  2. Look up `oauthTokens` by `refreshTokenHash = sha256Hex(refresh_token)` and `workspaceId`.
-  3. If missing -> `400 { error: 'invalid_grant' }`.
-  4. **Refresh Token Reuse Detection (OAuth 2.1)**: If `tokenRow.revokedAt !== null`, revoke the entire `grantId` (`oauthGrants.revokedAt = now` and all `oauthTokens` for `grantId`) and return `400 { error: 'invalid_grant', error_description: 'Refresh token revoked' }`.
+  2. Look up `oauthTokens` by `refreshTokenHash = sha256Hex(refresh_token)` and `workspaceId`; if missing -> `400 { error: 'invalid_grant' }`.
+  3. **Per-Grant Serialization (`FOR UPDATE`)**: Open a DB transaction (`OpenOAuthRepo.withGrantLock`) locking the parent `oauthGrants` row (`SELECT ... FROM oauth_grants WHERE id = $1 AND workspace_id = $2 FOR UPDATE`) and re-read `tokenRow` inside the transaction so concurrent multi-process refreshes on the same grant execute serially.
+  4. **Refresh Token Reuse Detection & 30s Multi-Process Rotation Grace Window (`REFRESH_ROTATION_GRACE_MS = 30_000`)**:
+     - When `tokenRow.revokedAt !== null`:
+       - Check whether `grant` is active (`!grant.revokedAt && grant.clientId === client.id`), `0 <= now - tokenRow.revokedAt <= 30_000`, **and** an active sibling token exists on `grant.id` with `revokedAt IS NULL` and `createdAt >= tokenRow.revokedAt` (proving `tokenRow` was rotated rather than explicitly revoked via `/api/oauth/revoke` or grant revocation).
+       - If all conditions hold (**concurrent rotation grace hit**): do **not** call `revokeGrantAndTokens`, do **not** overwrite `tokenRow.revokedAt` (so the 30s grace window strictly expires 30s after the initial rotation), and do **not** revoke the sibling token minted moments earlier; proceed to normal validation and mint a fresh `oauthTokens` row for the concurrent process.
+       - Otherwise (reused **after** `30s`, or explicitly revoked via `/api/oauth/revoke` with no active post-rotation sibling, or grant inactive/revoked): commit `revokeGrantAndTokens` (`oauthGrants.revokedAt = now` and all `oauthTokens` for `grantId`) and return `400 { error: 'invalid_grant', error_description: 'Refresh token revoked' }`.
   5. Check `tokenRow.refreshExpiresAt && new Date(tokenRow.refreshExpiresAt) > now`.
-  6. Load `grant` (`id = tokenRow.grantId`, `revokedAt IS NULL`, `clientId === client.id`) and enforce **30-day inactivity check** (`now - (grant.lastUsedAt ?? grant.createdAt) <= 30d`; if exceeded, revoke grant & tokens and return `400 { error: 'invalid_grant', error_description: 'Grant expired due to inactivity' }`).
-  7. Verify `user` is active (`!isUserDisabled(user)`).
+  6. Verify `grant` (`id = tokenRow.grantId`, `revokedAt IS NULL`, `clientId === client.id`) and enforce **30-day inactivity check** (`now - (grant.lastUsedAt ?? grant.createdAt) <= 30d`; if exceeded, commit `revokeGrantAndTokens` and return `400 { error: 'invalid_grant', error_description: 'Grant expired due to inactivity' }`).
+  7. Verify `user` and `workspace` are active (`!isUserDisabled(user)`).
   8. If optional `scope` parameter is provided: requested scopes must be a non-empty subset of `grant.scopes` (else `400 { error: 'invalid_scope' }`); default to `tokenRow.scopes`.
-  9. **Rotate**: In a transaction, set `revokedAt = now` on the old `oauthTokens` row, insert a new `oauthTokens` row with a fresh `accessTokenJti` and fresh `refresh_token`, update `oauthGrants.lastUsedAt = now`, and return `200` with the new `access_token` and rotated `refresh_token`.
+  9. **Rotate / Mint**: Inside the same transaction, for an unrotated token (`tokenRow.revokedAt === null`) atomically set `revokedAt = now` on the old `oauthTokens` row, insert a new `oauthTokens` row (`createdAt = now`) with a fresh `accessTokenJti` and fresh `refresh_token`, and update `oauthGrants.lastUsedAt = now` (or for a verified `<30s` concurrent rotation grace hit, insert the new `oauthTokens` row and touch `oauthGrants.lastUsedAt = now` without mutating the already-rotated row's `revokedAt`), returning `200` with the new `access_token` and `refresh_token`.
 - **Any other `grant_type`**: return `400 { error: 'unsupported_grant_type' }`.
 
 #### 4. `POST /api/oauth/revoke` — Token Revocation (RFC 7009)
@@ -487,25 +491,20 @@ Executed on **every** `POST /mcp`, `GET /mcp`, and `DELETE /mcp` request in this
 - **`GET /mcp` and `DELETE /mcp`**:
   - After passing `OpenMcpAuthService`, return **`405 Method Not Allowed`** with headers `Allow: POST`, `Content-Type: application/json`, and body:
     `{"jsonrpc":"2.0","error":{"code":-32000,"message":"Method not allowed."},"id":null}`.
-- **`POST /mcp`**:
-  - Instantiate per-request `{ server, transport }`:
-    - `server = openMcpServerFactory.createServer(authContext)` (`new McpServer({ name: 'docmost', version: '0.97.0' })`).
-    - `transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })`.
-    - `await server.connect(transport)`.
-  - Convert incoming Fastify request headers/URL into a Web Standard `Request` (`new Request(fullUrl, { method: 'POST', headers, body: JSON.stringify(req.body) })`) and call:
+- **`POST /mcp`** (Dual-Era MCP `2026-07-28` + `2025-*` Stateless Serving):
+  - Convert incoming Fastify request headers/URL into a Web Standard `Request` (`new Request(fullUrl, { method: 'POST', headers, body: JSON.stringify(req.body) })`) and build `authInfo`:
     ```ts
-    const webResponse = await transport.handleRequest(webRequest, {
-      parsedBody: req.body,
-      authInfo: {
-        token: authContext.token,
-        clientId: authContext.clientId ?? authContext.apiKeyId ?? authContext.user.id,
-        scopes: authContext.scopes,
-        expiresAt: authContext.expiresAt ?? Math.floor(Date.now() / 1000) + 3600,
-      },
-    });
+    const authInfo = {
+      token: authContext.token,
+      clientId: authContext.clientId ?? authContext.apiKeyId ?? authContext.user.id,
+      scopes: authContext.scopes,
+      expiresAt: authContext.expiresAt ?? Math.floor(Date.now() / 1000) + 3600,
+    };
     ```
-    *(Note: Per MCP Streamable HTTP spec, clients must send `Accept: application/json, text/event-stream`; SDK automatically returns `406` if `Accept` omits either media type, `202` empty body for JSON-RPC notifications like `notifications/initialized`, and `200 application/json` for JSON-RPC requests).*
-  - Copy status and headers from `webResponse` to Fastify `reply`, send `await webResponse.text()`, and `await server.close()` in `finally`.
+  - Classify the inbound request via `await isLegacyRequest(webRequest, req.body)`:
+    - **Modern `2026-07-28` Era (`!legacy`)**: Serve via `createMcpHandler(() => openMcpServerFactory.createServer(authContext), { legacy: 'reject' })` (`handler.fetch(webRequest, { parsedBody: req.body, authInfo })`), answering `server/discover`, `tools/list`, `tools/call`, and modern notifications directly in a single stateless POST (`200 application/json` / `202`), then closing `handler` and `modernServer` in `finally`.
+    - **Legacy `2025-11-25` / `2025-06-18` / `2025-03-26` / `2024-11-05` Era (`legacy`)**: Instantiate `server = openMcpServerFactory.createServer(authContext)` and `transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })`, `await server.connect(transport)`, and call `transport.handleRequest(webRequest, { parsedBody: req.body, authInfo })` so legacy JSON-RPC `initialize`, `notifications/initialized` (`202` empty body), `tools/list`, and `tools/call` continue returning `application/json` (and `406` when required `Accept: application/json, text/event-stream` media types are omitted).
+  - Copy status and headers from `webResponse` to Fastify `reply`, send `await webResponse.text()`, and close handler/transport + `McpServer` in `finally`.
 
 ### 6.2 Scope Enforcement & Error Handling Rules for Tools
 1. **Read vs Write Scope Enforcement**:

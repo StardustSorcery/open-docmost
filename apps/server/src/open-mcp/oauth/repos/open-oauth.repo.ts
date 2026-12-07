@@ -460,6 +460,7 @@ export class OpenOAuthRepo {
       scopes: string[];
       accessExpiresAt: Date;
       refreshExpiresAt: Date;
+      createdAt?: Date;
     },
     trx?: KyselyTransaction,
   ): Promise<OAuthToken> {
@@ -475,7 +476,7 @@ export class OpenOAuthRepo {
         accessExpiresAt: data.accessExpiresAt,
         refreshExpiresAt: data.refreshExpiresAt,
         revokedAt: null,
-        createdAt: new Date(),
+        createdAt: data.createdAt ?? new Date(),
       })
       .returning(this.tokenFields)
       .executeTakeFirstOrThrow();
@@ -499,11 +500,13 @@ export class OpenOAuthRepo {
   async findTokenByRefreshHash(
     refreshTokenHash: string,
     workspaceId: string,
+    trx?: KyselyTransaction,
   ): Promise<OAuthToken | undefined> {
     if (!refreshTokenHash || !isUuid(workspaceId)) {
       return undefined;
     }
-    return this.db
+    const db = dbOrTx(this.db, trx);
+    return db
       .selectFrom('oauthTokens')
       .select(this.tokenFields)
       .where('workspaceId', '=', workspaceId)
@@ -511,56 +514,109 @@ export class OpenOAuthRepo {
       .executeTakeFirst();
   }
 
-  async rotateRefreshToken(params: {
-    oldTokenId: string;
-    grantId: string;
-    workspaceId: string;
-    accessTokenJti: string;
-    refreshTokenHash: string;
-    scopes: string[];
-    accessExpiresAt: Date;
-    refreshExpiresAt: Date;
-    now: Date;
-  }): Promise<boolean> {
+  async withGrantLock<T>(
+    grantId: string,
+    workspaceId: string,
+    fn: (
+      lockedGrant: OAuthGrant | undefined,
+      trx: KyselyTransaction,
+    ) => Promise<T>,
+  ): Promise<T> {
     return executeTx(this.db, async (trx) => {
-      const revoked = await trx
-        .updateTable('oauthTokens')
-        .set({ revokedAt: params.now })
-        .where('id', '=', params.oldTokenId)
-        .where('revokedAt', 'is', null)
-        .executeTakeFirst();
-
-      if (Number(revoked?.numUpdatedRows ?? 0) === 0) {
-        return false;
-      }
-
-      await trx
-        .insertInto('oauthTokens')
-        .values({
-          grantId: params.grantId,
-          workspaceId: params.workspaceId,
-          accessTokenJti: params.accessTokenJti,
-          refreshTokenHash: params.refreshTokenHash,
-          scopes: toJsonb(params.scopes),
-          accessExpiresAt: params.accessExpiresAt,
-          refreshExpiresAt: params.refreshExpiresAt,
-          revokedAt: null,
-          createdAt: params.now,
-        })
-        .execute();
-
-      await trx
-        .updateTable('oauthGrants')
-        .set({
-          lastUsedAt: params.now,
-          updatedAt: params.now,
-        })
-        .where('id', '=', params.grantId)
-        .where('revokedAt', 'is', null)
-        .execute();
-
-      return true;
+      const lockedGrant =
+        isUuid(grantId) && isUuid(workspaceId)
+          ? await trx
+              .selectFrom('oauthGrants')
+              .select(this.grantFields)
+              .where('id', '=', grantId)
+              .where('workspaceId', '=', workspaceId)
+              .forUpdate()
+              .executeTakeFirst()
+          : undefined;
+      return fn(lockedGrant, trx);
     });
+  }
+
+  async hasActiveSiblingTokenSince(
+    grantId: string,
+    workspaceId: string,
+    excludeTokenId: string,
+    since: Date,
+    trx?: KyselyTransaction,
+  ): Promise<boolean> {
+    if (!isUuid(grantId) || !isUuid(workspaceId) || !isUuid(excludeTokenId)) {
+      return false;
+    }
+    const db = dbOrTx(this.db, trx);
+    const sibling = await db
+      .selectFrom('oauthTokens')
+      .select(['id'])
+      .where('grantId', '=', grantId)
+      .where('workspaceId', '=', workspaceId)
+      .where('id', '!=', excludeTokenId)
+      .where('revokedAt', 'is', null)
+      .where('createdAt', '>=', since)
+      .executeTakeFirst();
+    return Boolean(sibling);
+  }
+
+  async rotateRefreshToken(
+    params: {
+      oldTokenId: string;
+      grantId: string;
+      workspaceId: string;
+      accessTokenJti: string;
+      refreshTokenHash: string;
+      scopes: string[];
+      accessExpiresAt: Date;
+      refreshExpiresAt: Date;
+      now: Date;
+    },
+    existingTrx?: KyselyTransaction,
+  ): Promise<boolean> {
+    return executeTx(
+      this.db,
+      async (trx) => {
+        const revoked = await trx
+          .updateTable('oauthTokens')
+          .set({ revokedAt: params.now })
+          .where('id', '=', params.oldTokenId)
+          .where('revokedAt', 'is', null)
+          .executeTakeFirst();
+
+        if (Number(revoked?.numUpdatedRows ?? 0) === 0) {
+          return false;
+        }
+
+        await trx
+          .insertInto('oauthTokens')
+          .values({
+            grantId: params.grantId,
+            workspaceId: params.workspaceId,
+            accessTokenJti: params.accessTokenJti,
+            refreshTokenHash: params.refreshTokenHash,
+            scopes: toJsonb(params.scopes),
+            accessExpiresAt: params.accessExpiresAt,
+            refreshExpiresAt: params.refreshExpiresAt,
+            revokedAt: null,
+            createdAt: params.now,
+          })
+          .execute();
+
+        await trx
+          .updateTable('oauthGrants')
+          .set({
+            lastUsedAt: params.now,
+            updatedAt: params.now,
+          })
+          .where('id', '=', params.grantId)
+          .where('revokedAt', 'is', null)
+          .execute();
+
+        return true;
+      },
+      existingTrx,
+    );
   }
 
   async revokeTokenById(

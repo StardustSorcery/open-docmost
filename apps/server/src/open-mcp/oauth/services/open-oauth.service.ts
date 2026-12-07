@@ -46,6 +46,7 @@ const AUTH_CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const ACCESS_TOKEN_TTL_SECONDS = 3600; // 1 hour
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const GRANT_INACTIVITY_LIMIT_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+export const REFRESH_ROTATION_GRACE_MS = 30_000; // 30 seconds for multi-process concurrent refreshes
 
 const PKCE_VERIFIER_REGEX = /^[A-Za-z0-9\-._~]{43,128}$/;
 const CUSTOM_SCHEME_REGEX = /^[a-z][a-z0-9+.-]*:$/i;
@@ -389,12 +390,22 @@ export class OpenOAuthService implements IOpenOAuthValidator {
       );
     }
 
-    const client = await this.authenticateClient(
-      workspaceId,
-      body?.client_id,
-      body?.client_secret,
-      authorizationHeader,
-    );
+    const hasClientAuthInput =
+      Boolean(authorizationHeader && authorizationHeader.trim().length > 0) ||
+      (typeof body?.client_id === 'string' &&
+        body.client_id.trim().length > 0) ||
+      (typeof body?.client_secret === 'string' &&
+        body.client_secret.length > 0);
+
+    const client =
+      grantType === 'refresh_token' && !hasClientAuthInput
+        ? await this.resolvePublicClientFromRefreshToken(workspaceId, body)
+        : await this.authenticateClient(
+            workspaceId,
+            body?.client_id,
+            body?.client_secret,
+            authorizationHeader,
+          );
 
     const allowedGrants = parseJsonStringArray(client.grantTypes);
     if (allowedGrants.length > 0 && !allowedGrants.includes(grantType)) {
@@ -800,6 +811,68 @@ export class OpenOAuthService implements IOpenOAuthValidator {
     };
   }
 
+  private async resolvePublicClientFromRefreshToken(
+    workspaceId: string,
+    body: TokenRequestInput,
+  ) {
+    const rawRefreshToken =
+      typeof body?.refresh_token === 'string' ? body.refresh_token : '';
+    if (!rawRefreshToken) {
+      throw new OAuthProtocolException(
+        400,
+        'invalid_request',
+        'refresh_token is required',
+      );
+    }
+
+    const refreshHash = sha256Hex(rawRefreshToken);
+    const tokenRow = await this.openOAuthRepo.findTokenByRefreshHash(
+      refreshHash,
+      workspaceId,
+    );
+    if (!tokenRow) {
+      throw new OAuthProtocolException(
+        400,
+        'invalid_grant',
+        'Invalid refresh token',
+      );
+    }
+
+    const grant = await this.openOAuthRepo.findGrantById(
+      tokenRow.grantId,
+      workspaceId,
+    );
+    if (!grant) {
+      throw new OAuthProtocolException(
+        400,
+        'invalid_grant',
+        'OAuth grant is invalid or revoked',
+      );
+    }
+
+    const client = await this.openOAuthRepo.findClientById(
+      grant.clientId,
+      workspaceId,
+    );
+    if (!client) {
+      throw new OAuthProtocolException(
+        401,
+        'invalid_client',
+        'Unknown OAuth client',
+      );
+    }
+
+    if (client.tokenEndpointAuthMethod !== 'none') {
+      throw new OAuthProtocolException(
+        401,
+        'invalid_client',
+        'Client authentication is required',
+      );
+    }
+
+    return client;
+  }
+
   private async handleRefreshTokenGrant(
     workspaceId: string,
     clientId: string,
@@ -815,14 +888,13 @@ export class OpenOAuthService implements IOpenOAuthValidator {
       );
     }
 
-    const now = new Date();
     const refreshHash = sha256Hex(rawRefreshToken);
-    const tokenRow = await this.openOAuthRepo.findTokenByRefreshHash(
+    const initialTokenRow = await this.openOAuthRepo.findTokenByRefreshHash(
       refreshHash,
       workspaceId,
     );
 
-    if (!tokenRow) {
+    if (!initialTokenRow) {
       throw new OAuthProtocolException(
         400,
         'invalid_grant',
@@ -830,142 +902,267 @@ export class OpenOAuthService implements IOpenOAuthValidator {
       );
     }
 
-    if (tokenRow.revokedAt !== null) {
-      await this.openOAuthRepo.revokeGrantAndTokens(
-        tokenRow.grantId,
-        workspaceId,
-        now,
-      );
-      throw new OAuthProtocolException(
-        400,
-        'invalid_grant',
-        'Refresh token revoked',
-      );
-    }
+    type RefreshOutcome =
+      | {
+          ok: true;
+          data: {
+            access_token: string;
+            token_type: 'Bearer';
+            expires_in: number;
+            refresh_token: string;
+            scope: string;
+          };
+        }
+      | {
+          ok: false;
+          error: OAuthProtocolException;
+        };
 
-    if (
-      !tokenRow.refreshExpiresAt ||
-      new Date(tokenRow.refreshExpiresAt).getTime() <= now.getTime()
-    ) {
-      throw new OAuthProtocolException(
-        400,
-        'invalid_grant',
-        'Refresh token expired',
-      );
-    }
-
-    const grant = await this.openOAuthRepo.findGrantById(
-      tokenRow.grantId,
+    const outcome = await this.openOAuthRepo.withGrantLock<RefreshOutcome>(
+      initialTokenRow.grantId,
       workspaceId,
-    );
-    if (!grant || grant.revokedAt !== null || grant.clientId !== clientId) {
-      throw new OAuthProtocolException(
-        400,
-        'invalid_grant',
-        'OAuth grant is invalid or revoked',
-      );
-    }
+      async (grant, trx) => {
+        const now = new Date();
+        const tokenRow =
+          (await this.openOAuthRepo.findTokenByRefreshHash(
+            refreshHash,
+            workspaceId,
+            trx,
+          )) ?? initialTokenRow;
 
-    const lastActive = new Date(grant.lastUsedAt ?? grant.createdAt);
-    if (now.getTime() - lastActive.getTime() > GRANT_INACTIVITY_LIMIT_MS) {
-      await this.openOAuthRepo.revokeGrantAndTokens(grant.id, workspaceId, now);
-      throw new OAuthProtocolException(
-        400,
-        'invalid_grant',
-        'Grant expired due to inactivity',
-      );
-    }
+        let isConcurrentGraceRotation = false;
+        if (tokenRow.revokedAt !== null) {
+          const revokedAtDate = new Date(tokenRow.revokedAt);
+          const elapsedMs = now.getTime() - revokedAtDate.getTime();
+          const withinGraceWindow = Boolean(
+            grant &&
+            grant.revokedAt === null &&
+            grant.clientId === clientId &&
+            elapsedMs >= 0 &&
+            elapsedMs <= REFRESH_ROTATION_GRACE_MS,
+          );
 
-    const [workspace, user] = await Promise.all([
-      this.workspaceRepo.findById(workspaceId),
-      this.userRepo.findById(grant.userId, workspaceId),
-    ]);
+          if (withinGraceWindow) {
+            isConcurrentGraceRotation =
+              await this.openOAuthRepo.hasActiveSiblingTokenSince(
+                grant!.id,
+                workspaceId,
+                tokenRow.id,
+                revokedAtDate,
+                trx,
+              );
+          }
 
-    if (!workspace || workspace.deletedAt || !user || isUserDisabled(user)) {
-      throw new OAuthProtocolException(
-        400,
-        'invalid_grant',
-        'User or workspace is inactive',
-      );
-    }
+          if (!isConcurrentGraceRotation) {
+            await this.openOAuthRepo.revokeGrantAndTokens(
+              tokenRow.grantId,
+              workspaceId,
+              now,
+              trx,
+            );
+            return {
+              ok: false,
+              error: new OAuthProtocolException(
+                400,
+                'invalid_grant',
+                'Refresh token revoked',
+              ),
+            };
+          }
+        }
 
-    const grantScopes = parseJsonStringArray(grant.scopes).filter(
-      isValidMcpScope,
-    );
-    const grantScopeSet = new Set<McpScope>(grantScopes);
-    const currentTokenScopes = parseJsonStringArray(tokenRow.scopes)
-      .filter(isValidMcpScope)
-      .filter((s) => grantScopeSet.has(s));
+        if (
+          !tokenRow.refreshExpiresAt ||
+          new Date(tokenRow.refreshExpiresAt).getTime() <= now.getTime()
+        ) {
+          return {
+            ok: false,
+            error: new OAuthProtocolException(
+              400,
+              'invalid_grant',
+              'Refresh token expired',
+            ),
+          };
+        }
 
-    let nextScopes: McpScope[];
-    if (body?.scope !== undefined) {
-      if (typeof body.scope !== 'string' || body.scope.trim().length === 0) {
-        throw new OAuthProtocolException(
-          400,
-          'invalid_scope',
-          'Requested scope must not be empty',
+        if (!grant || grant.revokedAt !== null || grant.clientId !== clientId) {
+          return {
+            ok: false,
+            error: new OAuthProtocolException(
+              400,
+              'invalid_grant',
+              'OAuth grant is invalid or revoked',
+            ),
+          };
+        }
+
+        const lastActive = new Date(grant.lastUsedAt ?? grant.createdAt);
+        if (now.getTime() - lastActive.getTime() > GRANT_INACTIVITY_LIMIT_MS) {
+          await this.openOAuthRepo.revokeGrantAndTokens(
+            grant.id,
+            workspaceId,
+            now,
+            trx,
+          );
+          return {
+            ok: false,
+            error: new OAuthProtocolException(
+              400,
+              'invalid_grant',
+              'Grant expired due to inactivity',
+            ),
+          };
+        }
+
+        const [workspace, user] = await Promise.all([
+          this.workspaceRepo.findById(workspaceId),
+          this.userRepo.findById(grant.userId, workspaceId),
+        ]);
+
+        if (
+          !workspace ||
+          workspace.deletedAt ||
+          !user ||
+          isUserDisabled(user)
+        ) {
+          return {
+            ok: false,
+            error: new OAuthProtocolException(
+              400,
+              'invalid_grant',
+              'User or workspace is inactive',
+            ),
+          };
+        }
+
+        const grantScopes = parseJsonStringArray(grant.scopes).filter(
+          isValidMcpScope,
         );
-      }
-      const requested = body.scope.trim().split(/\s+/).filter(Boolean);
-      const invalidOrEscalated = requested.some(
-        (s) => !isValidMcpScope(s) || !grantScopeSet.has(s),
-      );
-      if (requested.length === 0 || invalidOrEscalated) {
-        throw new OAuthProtocolException(
-          400,
-          'invalid_scope',
-          'Requested scope exceeds granted scope',
+        const grantScopeSet = new Set<McpScope>(grantScopes);
+        const currentTokenScopes = parseJsonStringArray(tokenRow.scopes)
+          .filter(isValidMcpScope)
+          .filter((s) => grantScopeSet.has(s));
+
+        let nextScopes: McpScope[];
+        if (body?.scope !== undefined) {
+          if (
+            typeof body.scope !== 'string' ||
+            body.scope.trim().length === 0
+          ) {
+            return {
+              ok: false,
+              error: new OAuthProtocolException(
+                400,
+                'invalid_scope',
+                'Requested scope must not be empty',
+              ),
+            };
+          }
+          const requested = body.scope.trim().split(/\s+/).filter(Boolean);
+          const invalidOrEscalated = requested.some(
+            (s) => !isValidMcpScope(s) || !grantScopeSet.has(s),
+          );
+          if (requested.length === 0 || invalidOrEscalated) {
+            return {
+              ok: false,
+              error: new OAuthProtocolException(
+                400,
+                'invalid_scope',
+                'Requested scope exceeds granted scope',
+              ),
+            };
+          }
+          nextScopes = Array.from(new Set(requested as McpScope[]));
+        } else {
+          nextScopes = currentTokenScopes;
+        }
+
+        if (nextScopes.length === 0) {
+          return {
+            ok: false,
+            error: new OAuthProtocolException(
+              400,
+              'invalid_scope',
+              'No valid scopes on grant',
+            ),
+          };
+        }
+
+        const { accessToken, accessTokenJti, refreshToken, refreshTokenHash } =
+          this.mintTokenPair(user.id, workspace, grant.id, nextScopes);
+
+        const accessExpiresAt = new Date(
+          now.getTime() + ACCESS_TOKEN_TTL_SECONDS * 1000,
         );
-      }
-      nextScopes = Array.from(new Set(requested as McpScope[]));
-    } else {
-      nextScopes = currentTokenScopes;
-    }
+        const refreshExpiresAt = new Date(now.getTime() + REFRESH_TOKEN_TTL_MS);
 
-    if (nextScopes.length === 0) {
-      throw new OAuthProtocolException(
-        400,
-        'invalid_scope',
-        'No valid scopes on grant',
-      );
-    }
+        if (isConcurrentGraceRotation) {
+          await this.openOAuthRepo.insertToken(
+            {
+              grantId: grant.id,
+              workspaceId: workspace.id,
+              accessTokenJti,
+              refreshTokenHash,
+              scopes: nextScopes,
+              accessExpiresAt,
+              refreshExpiresAt,
+              createdAt: now,
+            },
+            trx,
+          );
+          await this.openOAuthRepo.touchGrantLastUsed(grant.id, now, trx);
+        } else {
+          const rotated = await this.openOAuthRepo.rotateRefreshToken(
+            {
+              oldTokenId: tokenRow.id,
+              grantId: grant.id,
+              workspaceId: workspace.id,
+              accessTokenJti,
+              refreshTokenHash,
+              scopes: nextScopes,
+              accessExpiresAt,
+              refreshExpiresAt,
+              now,
+            },
+            trx,
+          );
 
-    const { accessToken, accessTokenJti, refreshToken, refreshTokenHash } =
-      this.mintTokenPair(user.id, workspace, grant.id, nextScopes);
+          if (!rotated) {
+            await this.openOAuthRepo.revokeGrantAndTokens(
+              grant.id,
+              workspaceId,
+              now,
+              trx,
+            );
+            return {
+              ok: false,
+              error: new OAuthProtocolException(
+                400,
+                'invalid_grant',
+                'Refresh token revoked',
+              ),
+            };
+          }
+        }
 
-    const accessExpiresAt = new Date(
-      now.getTime() + ACCESS_TOKEN_TTL_SECONDS * 1000,
+        return {
+          ok: true,
+          data: {
+            access_token: accessToken,
+            token_type: 'Bearer',
+            expires_in: ACCESS_TOKEN_TTL_SECONDS,
+            refresh_token: refreshToken,
+            scope: nextScopes.join(' '),
+          },
+        };
+      },
     );
-    const refreshExpiresAt = new Date(now.getTime() + REFRESH_TOKEN_TTL_MS);
 
-    const rotated = await this.openOAuthRepo.rotateRefreshToken({
-      oldTokenId: tokenRow.id,
-      grantId: grant.id,
-      workspaceId: workspace.id,
-      accessTokenJti,
-      refreshTokenHash,
-      scopes: nextScopes,
-      accessExpiresAt,
-      refreshExpiresAt,
-      now,
-    });
-
-    if (!rotated) {
-      await this.openOAuthRepo.revokeGrantAndTokens(grant.id, workspaceId, now);
-      throw new OAuthProtocolException(
-        400,
-        'invalid_grant',
-        'Refresh token revoked',
-      );
+    if ('error' in outcome) {
+      throw outcome.error;
     }
 
-    return {
-      access_token: accessToken,
-      token_type: 'Bearer',
-      expires_in: ACCESS_TOKEN_TTL_SECONDS,
-      refresh_token: refreshToken,
-      scope: nextScopes.join(' '),
-    };
+    return outcome.data;
   }
 
   private mintTokenPair(

@@ -33,6 +33,7 @@ describe('OpenOAuthService & OpenOAuthPasswordResetListener', () => {
   let service: OpenOAuthService;
   let listener: OpenOAuthPasswordResetListener;
   let repo: jest.Mocked<OpenOAuthRepo>;
+  const mockTrx: any = { __mockTrx: true };
   let userRepo: { findById: jest.Mock };
   let workspaceRepo: { findById: jest.Mock };
   let environmentService: { getAppSecret: jest.Mock; getAppUrl: jest.Mock };
@@ -95,6 +96,13 @@ describe('OpenOAuthService & OpenOAuthPasswordResetListener', () => {
       insertToken: jest.fn(),
       findTokenByJti: jest.fn(),
       findTokenByRefreshHash: jest.fn(),
+      hasActiveSiblingTokenSince: jest.fn().mockResolvedValue(false),
+      withGrantLock: jest
+        .fn()
+        .mockImplementation(async (grantId: string, wsId: string, fn: any) => {
+          const lockedGrant = await repo.findGrantById(grantId, wsId);
+          return fn(lockedGrant, mockTrx);
+        }),
       rotateRefreshToken: jest.fn(),
       revokeTokenById: jest.fn(),
       revokeTokenByJti: jest.fn(),
@@ -621,10 +629,112 @@ describe('OpenOAuthService & OpenOAuthPasswordResetListener', () => {
           workspaceId: WORKSPACE_ID,
           scopes: ['read'],
         }),
+        mockTrx,
       );
     });
 
-    it('detects refresh_token reuse on a revoked token and revokes the entire grant', async () => {
+    it('allows multi-process refresh_token reuse within 30s grace window when an active post-rotation sibling exists, without revoking grant or overwriting revokedAt', async () => {
+      const sharedRefresh = 'shared-multiprocess-refresh-token';
+      const initialRotatedAt = new Date(Date.now() - 410);
+      const tokenRow: any = {
+        id: '01950000-0000-7000-8000-000000000030',
+        grantId: GRANT_ID,
+        workspaceId: WORKSPACE_ID,
+        accessTokenJti: 'jti-30',
+        refreshTokenHash: sha256Hex(sharedRefresh),
+        scopes: ['read', 'write'],
+        accessExpiresAt: new Date(Date.now() - 1000),
+        refreshExpiresAt: new Date(Date.now() + 86_400_000),
+        revokedAt: initialRotatedAt,
+        createdAt: new Date(Date.now() - 3600_000),
+      };
+
+      repo.findClientById.mockResolvedValue(mockPublicClient);
+      repo.findTokenByRefreshHash.mockResolvedValue(tokenRow);
+      repo.findGrantById.mockResolvedValue(activeGrant);
+      repo.hasActiveSiblingTokenSince.mockResolvedValue(true);
+      repo.insertToken.mockResolvedValue({} as any);
+      repo.touchGrantLastUsed.mockResolvedValue(undefined);
+
+      const secondProcessRes = await service.exchangeToken(WORKSPACE_ID, {
+        grant_type: 'refresh_token',
+        client_id: CLIENT_ID,
+        refresh_token: sharedRefresh,
+      });
+
+      expect(secondProcessRes).toEqual({
+        access_token: expect.any(String),
+        token_type: 'Bearer',
+        expires_in: 3600,
+        refresh_token: expect.any(String),
+        scope: 'read write',
+      });
+      expect(secondProcessRes.refresh_token).not.toBe(sharedRefresh);
+      expect(repo.withGrantLock).toHaveBeenCalledWith(
+        GRANT_ID,
+        WORKSPACE_ID,
+        expect.any(Function),
+      );
+      expect(repo.hasActiveSiblingTokenSince).toHaveBeenCalledWith(
+        GRANT_ID,
+        WORKSPACE_ID,
+        tokenRow.id,
+        initialRotatedAt,
+        mockTrx,
+      );
+      expect(repo.revokeGrantAndTokens).not.toHaveBeenCalled();
+      expect(repo.rotateRefreshToken).not.toHaveBeenCalled();
+      expect(tokenRow.revokedAt).toBe(initialRotatedAt);
+      expect(repo.insertToken).toHaveBeenCalledWith(
+        expect.objectContaining({
+          grantId: GRANT_ID,
+          workspaceId: WORKSPACE_ID,
+          scopes: ['read', 'write'],
+        }),
+        mockTrx,
+      );
+    });
+
+    it('revokes entire grant when a rotated refresh_token is reused after the 30s grace window even if a sibling exists', async () => {
+      const expiredGraceRefresh = 'post-grace-reused-refresh-token';
+      const rotated31sAgo = new Date(Date.now() - 31_000);
+      repo.findClientById.mockResolvedValue(mockPublicClient);
+      repo.findTokenByRefreshHash.mockResolvedValue({
+        id: '01950000-0000-7000-8000-000000000031',
+        grantId: GRANT_ID,
+        workspaceId: WORKSPACE_ID,
+        accessTokenJti: 'jti-31',
+        refreshTokenHash: sha256Hex(expiredGraceRefresh),
+        scopes: ['read', 'write'],
+        accessExpiresAt: new Date(),
+        refreshExpiresAt: new Date(Date.now() + 86_400_000),
+        revokedAt: rotated31sAgo,
+        createdAt: new Date(Date.now() - 3600_000),
+      } as any);
+      repo.findGrantById.mockResolvedValue(activeGrant);
+      repo.hasActiveSiblingTokenSince.mockResolvedValue(true);
+
+      await expect(
+        service.exchangeToken(WORKSPACE_ID, {
+          grant_type: 'refresh_token',
+          client_id: CLIENT_ID,
+          refresh_token: expiredGraceRefresh,
+        }),
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        oauthError: 'invalid_grant',
+        errorDescription: 'Refresh token revoked',
+      });
+
+      expect(repo.revokeGrantAndTokens).toHaveBeenCalledWith(
+        GRANT_ID,
+        WORKSPACE_ID,
+        expect.any(Date),
+        mockTrx,
+      );
+    });
+
+    it('detects refresh_token reuse on an explicitly revoked token (<30s, no post-rotation sibling) and revokes the entire grant', async () => {
       const reusedRefresh = 'reused-refresh-token';
       repo.findClientById.mockResolvedValue(mockPublicClient);
       repo.findTokenByRefreshHash.mockResolvedValue({
@@ -636,9 +746,11 @@ describe('OpenOAuthService & OpenOAuthPasswordResetListener', () => {
         scopes: ['read', 'write'],
         accessExpiresAt: new Date(),
         refreshExpiresAt: new Date(Date.now() + 86_400_000),
-        revokedAt: new Date(Date.now() - 5000),
-        createdAt: new Date(),
+        revokedAt: new Date(Date.now() - 500),
+        createdAt: new Date(Date.now() - 10_000),
       } as any);
+      repo.findGrantById.mockResolvedValue(activeGrant);
+      repo.hasActiveSiblingTokenSince.mockResolvedValue(false);
 
       await expect(
         service.exchangeToken(WORKSPACE_ID, {
@@ -656,7 +768,52 @@ describe('OpenOAuthService & OpenOAuthPasswordResetListener', () => {
         GRANT_ID,
         WORKSPACE_ID,
         expect.any(Date),
+        mockTrx,
       );
+    });
+
+    it('allows RFC 6749 §6 public clients to refresh without client_id, while rejecting confidential clients that omit credentials', async () => {
+      const publicRefresh = 'public-client-refresh-without-client-id';
+      repo.findTokenByRefreshHash.mockResolvedValue({
+        id: '01950000-0000-7000-8000-000000000032',
+        grantId: GRANT_ID,
+        workspaceId: WORKSPACE_ID,
+        accessTokenJti: 'jti-32',
+        refreshTokenHash: sha256Hex(publicRefresh),
+        scopes: ['read', 'write'],
+        accessExpiresAt: new Date(Date.now() - 1000),
+        refreshExpiresAt: new Date(Date.now() + 86_400_000),
+        revokedAt: null,
+        createdAt: new Date(),
+      } as any);
+      repo.findGrantById.mockResolvedValue(activeGrant);
+      repo.findClientById.mockResolvedValueOnce(mockPublicClient);
+      repo.rotateRefreshToken.mockResolvedValue(true);
+
+      const okRes = await service.exchangeToken(WORKSPACE_ID, {
+        grant_type: 'refresh_token',
+        refresh_token: publicRefresh,
+      });
+
+      expect(okRes.token_type).toBe('Bearer');
+      expect(okRes.refresh_token).not.toBe(publicRefresh);
+
+      // Confidential client omitting client_id & Basic header must fail with 401 invalid_client
+      repo.findClientById.mockResolvedValueOnce({
+        ...mockPublicClient,
+        tokenEndpointAuthMethod: 'client_secret_basic',
+        secretHash: sha256Hex('top-secret'),
+      });
+
+      await expect(
+        service.exchangeToken(WORKSPACE_ID, {
+          grant_type: 'refresh_token',
+          refresh_token: publicRefresh,
+        }),
+      ).rejects.toMatchObject({
+        statusCode: 401,
+        oauthError: 'invalid_client',
+      });
     });
 
     it('rejects refresh_token when grant exceeded 30-day inactivity limit and revokes grant', async () => {
@@ -697,6 +854,7 @@ describe('OpenOAuthService & OpenOAuthPasswordResetListener', () => {
         GRANT_ID,
         WORKSPACE_ID,
         expect.any(Date),
+        mockTrx,
       );
     });
 

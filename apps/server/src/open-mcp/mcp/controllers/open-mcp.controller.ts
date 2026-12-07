@@ -1,5 +1,10 @@
 import { Controller, Delete, Get, Post, Req, Res } from '@nestjs/common';
-import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
+import {
+  createMcpHandler,
+  isLegacyRequest,
+  McpServer,
+  WebStandardStreamableHTTPServerTransport,
+} from '@modelcontextprotocol/server';
 import { FastifyReply, FastifyRequest } from 'fastify';
 import { Public } from '../../../common/decorators/public.decorator';
 import { SkipTransform } from '../../../common/decorators/skip-transform.decorator';
@@ -27,6 +32,38 @@ export class OpenMcpController {
     }
 
     const { authContext } = authResult;
+    const webRequest = this.buildWebRequest(req);
+    const authInfo = {
+      token: authContext.token,
+      clientId:
+        authContext.clientId ?? authContext.apiKeyId ?? authContext.user.id,
+      scopes: authContext.scopes,
+      expiresAt: authContext.expiresAt ?? Math.floor(Date.now() / 1000) + 3600,
+    };
+
+    const legacy = await isLegacyRequest(webRequest, req.body);
+    if (!legacy) {
+      let modernServer: McpServer | undefined;
+      const handler = createMcpHandler(
+        () => {
+          modernServer = this.openMcpServerFactory.createServer(authContext);
+          return modernServer;
+        },
+        { legacy: 'reject' },
+      );
+
+      try {
+        const webResponse = await handler.fetch(webRequest, {
+          parsedBody: req.body,
+          authInfo,
+        });
+        return await this.sendWebResponse(reply, webResponse);
+      } finally {
+        await handler.close().catch(() => undefined);
+        await modernServer?.close().catch(() => undefined);
+      }
+    }
+
     const server = this.openMcpServerFactory.createServer(authContext);
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -35,33 +72,27 @@ export class OpenMcpController {
 
     try {
       await server.connect(transport);
-
-      const webRequest = this.buildWebRequest(req);
       const webResponse = await transport.handleRequest(webRequest, {
         parsedBody: req.body,
-        authInfo: {
-          token: authContext.token,
-          clientId:
-            authContext.clientId ?? authContext.apiKeyId ?? authContext.user.id,
-          scopes: authContext.scopes,
-          expiresAt:
-            authContext.expiresAt ?? Math.floor(Date.now() / 1000) + 3600,
-        },
+        authInfo,
       });
-
-      webResponse.headers.forEach((value, key) => {
-        reply.header(key, value);
-      });
-
-      const responseText = await webResponse.text();
-      if (responseText.length > 0) {
-        return reply.status(webResponse.status).send(responseText);
-      }
-      return reply.status(webResponse.status).send();
+      return await this.sendWebResponse(reply, webResponse);
     } finally {
       await transport.close().catch(() => undefined);
       await server.close().catch(() => undefined);
     }
+  }
+
+  private async sendWebResponse(reply: FastifyReply, webResponse: Response) {
+    webResponse.headers.forEach((value, key) => {
+      reply.header(key, value);
+    });
+
+    const responseText = await webResponse.text();
+    if (responseText.length > 0) {
+      return reply.status(webResponse.status).send(responseText);
+    }
+    return reply.status(webResponse.status).send();
   }
 
   @Get()

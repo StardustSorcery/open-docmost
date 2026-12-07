@@ -21,6 +21,11 @@ import {
 } from '@nestjs/platform-fastify';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ThrottlerModule } from '@nestjs/throttler';
+import {
+  CLIENT_CAPABILITIES_META_KEY,
+  CLIENT_INFO_META_KEY,
+  PROTOCOL_VERSION_META_KEY,
+} from '@modelcontextprotocol/server';
 import { KYSELY_MODULE_CONNECTION_TOKEN } from 'nestjs-kysely';
 import { CommentRepo } from '@docmost/db/repos/comment/comment.repo';
 import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
@@ -186,6 +191,7 @@ class InMemoryOpenOAuthRepo {
   private readonly authCodes = new Map<string, any>();
   private readonly grants = new Map<string, any>();
   private readonly tokens = new Map<string, any>();
+  private readonly grantLocks = new Map<string, Promise<void>>();
 
   async insertClient(data: any) {
     const now = new Date();
@@ -410,7 +416,7 @@ class InMemoryOpenOAuthRepo {
       accessExpiresAt: data.accessExpiresAt,
       refreshExpiresAt: data.refreshExpiresAt,
       revokedAt: null,
-      createdAt: new Date(),
+      createdAt: data.createdAt ?? new Date(),
     };
     this.tokens.set(row.id, row);
     return { ...row };
@@ -431,6 +437,57 @@ class InMemoryOpenOAuthRepo {
         t.workspaceId === workspaceId,
     );
     return row ? { ...row } : undefined;
+  }
+
+  async withGrantLock<T>(
+    grantId: string,
+    workspaceId: string,
+    fn: (lockedGrant: any, trx?: any) => Promise<T>,
+  ): Promise<T> {
+    const prev = this.grantLocks.get(grantId) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prev.then(() => next);
+    this.grantLocks.set(grantId, chained);
+
+    await prev;
+    try {
+      const lockedGrant = await this.findGrantById(grantId, workspaceId);
+      return await fn(lockedGrant, undefined);
+    } finally {
+      release();
+      if (this.grantLocks.get(grantId) === chained) {
+        this.grantLocks.delete(grantId);
+      }
+    }
+  }
+
+  async hasActiveSiblingTokenSince(
+    grantId: string,
+    workspaceId: string,
+    excludeTokenId: string,
+    since: Date,
+  ): Promise<boolean> {
+    const sinceMs = since.getTime();
+    return [...this.tokens.values()].some(
+      (t) =>
+        t.grantId === grantId &&
+        t.workspaceId === workspaceId &&
+        t.id !== excludeTokenId &&
+        t.revokedAt === null &&
+        new Date(t.createdAt).getTime() >= sinceMs,
+    );
+  }
+
+  ageTokenRevokedAt(rawRefreshToken: string, ageMs: number) {
+    const hash = createHash('sha256').update(rawRefreshToken).digest('hex');
+    for (const row of this.tokens.values()) {
+      if (row.refreshTokenHash === hash && row.revokedAt !== null) {
+        row.revokedAt = new Date(Date.now() - ageMs);
+      }
+    }
   }
 
   async rotateRefreshToken(params: {
@@ -458,6 +515,7 @@ class InMemoryOpenOAuthRepo {
       scopes: params.scopes,
       accessExpiresAt: params.accessExpiresAt,
       refreshExpiresAt: params.refreshExpiresAt,
+      createdAt: params.now,
     });
     await this.touchGrantLastUsed(params.grantId, params.now);
     return true;
@@ -519,6 +577,7 @@ describe('OpenMcpModule End-to-End Fastify Protocol Integration', () => {
   let userState: any;
   let pageServiceMock: { create: jest.Mock };
   let searchServiceMock: { searchPage: jest.Mock };
+  let inMemoryOAuthRepo: InMemoryOpenOAuthRepo;
 
   beforeEach(async () => {
     workspaceState = {
@@ -592,7 +651,7 @@ describe('OpenMcpModule End-to-End Fastify Protocol Integration', () => {
     };
 
     const inMemoryApiKeyRepo = new InMemoryOpenApiKeyRepo(() => userState);
-    const inMemoryOAuthRepo = new InMemoryOpenOAuthRepo();
+    inMemoryOAuthRepo = new InMemoryOpenOAuthRepo();
 
     @Module({
       providers: [{ provide: PageService, useValue: pageServiceMock }],
@@ -1278,7 +1337,8 @@ describe('OpenMcpModule End-to-End Fastify Protocol Integration', () => {
     const refreshToken2: string = rotatedBody.refresh_token;
     expect(refreshToken2).not.toBe(refreshToken1);
 
-    // Replaying old refreshToken1 revokes the entire grant!
+    // Replaying old refreshToken1 AFTER the 30s rotation grace window revokes the entire grant!
+    inMemoryOAuthRepo.ageTokenRevokedAt(refreshToken1, 31_000);
     const replayRes = await app.inject({
       method: 'POST',
       url: '/api/oauth/token',
@@ -1384,5 +1444,286 @@ describe('OpenMcpModule End-to-End Fastify Protocol Integration', () => {
     });
     expect(grantsAfterRes.statusCode).toBe(200);
     expect(grantsAfterRes.json().data).toEqual([]);
+  });
+
+  it('Flow C: Multi-process concurrent refresh within 30s grace window (omitting client_id on public client), explicit /api/oauth/revoke rejection (<30s), confidential client auth enforcement, and MCP 2026-07-28 single-POST execution', async () => {
+    const sessionJwt = await tokenService.generateAccessToken(
+      userState,
+      SESSION_ID,
+    );
+
+    // 1. Register public client (Google Antigravity)
+    const redirectUri = 'https://antigravity.google/oauth-callback';
+    const dcrRes = await app.inject({
+      method: 'POST',
+      url: '/api/oauth/register',
+      payload: {
+        client_name: 'Google Antigravity',
+        redirect_uris: [redirectUri],
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        token_endpoint_auth_method: 'none',
+      },
+    });
+    expect(dcrRes.statusCode).toBe(201);
+    const clientId: string = dcrRes.json().client_id;
+
+    // 2. Authorize & exchange initial token pair
+    const pkce = generatePkcePair();
+    const approveRes = await app.inject({
+      method: 'POST',
+      url: '/api/oauth/authorize',
+      headers: { cookie: `authToken=${sessionJwt}` },
+      payload: {
+        response_type: 'code',
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        code_challenge: pkce.codeChallenge,
+        code_challenge_method: 'S256',
+        approved: true,
+        approvedScopes: ['read', 'write'],
+      },
+    });
+    const code = new URL(approveRes.json().data.redirectUrl).searchParams.get(
+      'code',
+    )!;
+
+    const initialTokenRes = await app.inject({
+      method: 'POST',
+      url: '/api/oauth/token',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      payload: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: clientId,
+        code,
+        redirect_uri: redirectUri,
+        code_verifier: pkce.codeVerifier,
+      }).toString(),
+    });
+    expect(initialTokenRes.statusCode).toBe(200);
+    const sharedRefreshToken: string = initialTokenRes.json().refresh_token;
+
+    // 3. Simulate two concurrent Antigravity processes refreshing the same token WITHOUT client_id (RFC 6749 §6)
+    const [procARefreshRes, procBRefreshRes] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/oauth/token',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        payload: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: sharedRefreshToken,
+        }).toString(),
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/oauth/token',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        payload: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: sharedRefreshToken,
+        }).toString(),
+      }),
+    ]);
+
+    expect(procARefreshRes.statusCode).toBe(200);
+    expect(procBRefreshRes.statusCode).toBe(200);
+    const procABody = procARefreshRes.json();
+    const procBBody = procBRefreshRes.json();
+    expect(procABody.access_token).not.toBe(procBBody.access_token);
+    expect(procABody.refresh_token).not.toBe(procBBody.refresh_token);
+
+    // 4. Verify BOTH concurrent processes can use MCP 2026-07-28 single-POST requests without 400 fallback!
+    const modernMeta = {
+      [PROTOCOL_VERSION_META_KEY]: '2026-07-28',
+      [CLIENT_CAPABILITIES_META_KEY]: {},
+      [CLIENT_INFO_META_KEY]: {
+        name: 'Google Antigravity',
+        version: '2.0.0',
+      },
+    };
+
+    const discoverRes = await app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: {
+        ...MCP_HEADERS,
+        authorization: `Bearer ${procABody.access_token}`,
+        'mcp-protocol-version': '2026-07-28',
+        'mcp-method': 'server/discover',
+      },
+      payload: {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'server/discover',
+        params: { _meta: modernMeta },
+      },
+    });
+    expect(discoverRes.statusCode).toBe(200);
+    expect(discoverRes.json().result.supportedVersions).toContain('2026-07-28');
+
+    const toolsList2026Res = await app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: {
+        ...MCP_HEADERS,
+        authorization: `Bearer ${procBBody.access_token}`,
+        'mcp-protocol-version': '2026-07-28',
+        'mcp-method': 'tools/list',
+      },
+      payload: {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/list',
+        params: { _meta: modernMeta },
+      },
+    });
+    expect(toolsList2026Res.statusCode).toBe(200);
+    expect(toolsList2026Res.json().result.tools).toHaveLength(20);
+
+    const call2026Res = await app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: {
+        ...MCP_HEADERS,
+        authorization: `Bearer ${procABody.access_token}`,
+        'mcp-protocol-version': '2026-07-28',
+        'mcp-method': 'tools/call',
+        'mcp-name': 'search_pages',
+      },
+      payload: {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'search_pages',
+          arguments: { query: 'onboarding' },
+          _meta: modernMeta,
+        },
+      },
+    });
+    expect(call2026Res.statusCode).toBe(200);
+    expect(call2026Res.json().result.content[0].text).toContain(
+      'Onboarding Handbook',
+    );
+
+    // Also verify 2025-11-25 legacy initialize still works alongside 2026-07-28
+    const legacy2025Res = await app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: {
+        ...MCP_HEADERS,
+        authorization: `Bearer ${procBBody.access_token}`,
+      },
+      payload: {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-11-25',
+          capabilities: {},
+          clientInfo: { name: 'legacy-client', version: '1.0.0' },
+        },
+      },
+    });
+    expect(legacy2025Res.statusCode).toBe(200);
+    expect(legacy2025Res.json().result.protocolVersion).toBe('2025-11-25');
+
+    // 5. Explicit /api/oauth/revoke on procB's refresh_token followed immediately (<30s) by refresh MUST reject!
+    const explicitRevokeRes = await app.inject({
+      method: 'POST',
+      url: '/api/oauth/revoke',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      payload: new URLSearchParams({
+        token: procBBody.refresh_token,
+      }).toString(),
+    });
+    expect(explicitRevokeRes.statusCode).toBe(200);
+
+    // Even if procA's older token exists, it was created BEFORE procB's explicit revocation timestamp,
+    // so refreshing procBBody.refresh_token (<30s) MUST NOT be rescued by the rotation grace window!
+    await new Promise((r) => setTimeout(r, 5));
+    const explicitRevoke2Res = await app.inject({
+      method: 'POST',
+      url: '/api/oauth/revoke',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      payload: new URLSearchParams({
+        token: procABody.refresh_token,
+      }).toString(),
+    });
+    expect(explicitRevoke2Res.statusCode).toBe(200);
+
+    const refreshAfterExplicitRevokeRes = await app.inject({
+      method: 'POST',
+      url: '/api/oauth/token',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      payload: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: procABody.refresh_token,
+      }).toString(),
+    });
+    expect(refreshAfterExplicitRevokeRes.statusCode).toBe(400);
+    expect(refreshAfterExplicitRevokeRes.json().error).toBe('invalid_grant');
+
+    // 6. Confidential client omitting client_id/secret on refresh_token MUST fail 401 invalid_client
+    const confDcrRes = await app.inject({
+      method: 'POST',
+      url: '/api/oauth/register',
+      payload: {
+        client_name: 'Confidential MCP App',
+        redirect_uris: [redirectUri],
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        token_endpoint_auth_method: 'client_secret_post',
+      },
+    });
+    expect(confDcrRes.statusCode).toBe(201);
+    const confClient = confDcrRes.json();
+
+    const confPkce = generatePkcePair();
+    const confApproveRes = await app.inject({
+      method: 'POST',
+      url: '/api/oauth/authorize',
+      headers: { cookie: `authToken=${sessionJwt}` },
+      payload: {
+        response_type: 'code',
+        client_id: confClient.client_id,
+        redirect_uri: redirectUri,
+        code_challenge: confPkce.codeChallenge,
+        code_challenge_method: 'S256',
+        approved: true,
+        approvedScopes: ['read'],
+      },
+    });
+    const confCode = new URL(
+      confApproveRes.json().data.redirectUrl,
+    ).searchParams.get('code')!;
+
+    const confTokenRes = await app.inject({
+      method: 'POST',
+      url: '/api/oauth/token',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      payload: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: confClient.client_id,
+        client_secret: confClient.client_secret,
+        code: confCode,
+        redirect_uri: redirectUri,
+        code_verifier: confPkce.codeVerifier,
+      }).toString(),
+    });
+    expect(confTokenRes.statusCode).toBe(200);
+    const confRefreshToken: string = confTokenRes.json().refresh_token;
+
+    const confUnauthedRefreshRes = await app.inject({
+      method: 'POST',
+      url: '/api/oauth/token',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      payload: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: confRefreshToken,
+      }).toString(),
+    });
+    expect(confUnauthedRefreshRes.statusCode).toBe(401);
+    expect(confUnauthedRefreshRes.json().error).toBe('invalid_client');
   });
 });

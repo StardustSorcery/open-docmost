@@ -4,6 +4,11 @@ import {
   NestFastifyApplication,
 } from '@nestjs/platform-fastify';
 import { Test, TestingModule } from '@nestjs/testing';
+import {
+  CLIENT_CAPABILITIES_META_KEY,
+  CLIENT_INFO_META_KEY,
+  PROTOCOL_VERSION_META_KEY,
+} from '@modelcontextprotocol/server';
 import { IS_PUBLIC_KEY } from '../../../common/decorators/public.decorator';
 import { SKIP_TRANSFORM_KEY } from '../../../common/decorators/skip-transform.decorator';
 import { JwtType } from '../../../core/auth/dto/jwt-payload';
@@ -364,6 +369,117 @@ describe('OpenMcpController (Streamable HTTP /mcp)', () => {
             text: "Error (insufficient_scope): Tool 'create_space' requires the 'write' scope, but this connection is authorized in read-only mode.",
           },
         ],
+      });
+    });
+
+    it('handles MCP 2026-07-28 single-POST server/discover, tools/list, and tools/call without 400 fallback', async () => {
+      const modernMeta = {
+        [PROTOCOL_VERSION_META_KEY]: '2026-07-28',
+        [CLIENT_CAPABILITIES_META_KEY]: {},
+        [CLIENT_INFO_META_KEY]: {
+          name: 'Google Antigravity',
+          version: '2.0.0',
+        },
+      };
+
+      const discoverRes = await app.inject({
+        method: 'POST',
+        url: '/mcp',
+        headers: {
+          ...mcpHeaders,
+          'mcp-protocol-version': '2026-07-28',
+          'mcp-method': 'server/discover',
+        },
+        payload: {
+          jsonrpc: '2.0',
+          id: 101,
+          method: 'server/discover',
+          params: { _meta: modernMeta },
+        },
+      });
+
+      expect(discoverRes.statusCode).toBe(200);
+      expect(discoverRes.headers['content-type']).toContain('application/json');
+      const discoverBody = discoverRes.json();
+      expect(discoverBody.result.supportedVersions).toContain('2026-07-28');
+      expect(discoverBody.result.capabilities.tools).toBeDefined();
+
+      const listRes = await app.inject({
+        method: 'POST',
+        url: '/mcp',
+        headers: {
+          ...mcpHeaders,
+          'mcp-protocol-version': '2026-07-28',
+          'mcp-method': 'tools/list',
+        },
+        payload: {
+          jsonrpc: '2.0',
+          id: 102,
+          method: 'tools/list',
+          params: { _meta: modernMeta },
+        },
+      });
+
+      expect(listRes.statusCode).toBe(200);
+      expect(listRes.headers['content-type']).toContain('application/json');
+      const listBody = listRes.json();
+      expect(listBody.result.tools).toHaveLength(20);
+      expect(listBody.result.tools.map((t: any) => t.name)).toEqual(
+        OPEN_MCP_TOOL_DEFINITIONS.map((d) => d.name),
+      );
+
+      const callRes = await app.inject({
+        method: 'POST',
+        url: '/mcp',
+        headers: {
+          ...mcpHeaders,
+          'mcp-protocol-version': '2026-07-28',
+          'mcp-method': 'tools/call',
+          'mcp-name': 'get_current_user',
+        },
+        payload: {
+          jsonrpc: '2.0',
+          id: 103,
+          method: 'tools/call',
+          params: {
+            name: 'get_current_user',
+            arguments: {},
+            _meta: modernMeta,
+          },
+        },
+      });
+
+      expect(callRes.statusCode).toBe(200);
+      expect(callRes.headers['content-type']).toContain('application/json');
+      const callBody = callRes.json();
+      expect(callBody.result.isError).toBeUndefined();
+      expect(callBody.result.content[0].text).toContain('Ada Lovelace');
+    });
+
+    it('preserves backwards compatibility with 2025-11-25 initialize handshake', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/mcp',
+        headers: mcpHeaders,
+        payload: {
+          jsonrpc: '2.0',
+          id: 201,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-11-25',
+            capabilities: {},
+            clientInfo: { name: 'antigravity-legacy', version: '1.0.0' },
+          },
+        },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['content-type']).toContain('application/json');
+      const body = res.json();
+      expect(body.result.protocolVersion).toBe('2025-11-25');
+      expect(body.result.serverInfo).toEqual({
+        name: 'docmost',
+        version: '0.97.0',
       });
     });
   });
