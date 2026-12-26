@@ -38,6 +38,10 @@ export interface ValidatedApiKeyResult {
   user: User;
   workspace: Workspace;
   apiKeyId: string;
+  apiKey?: {
+    id: string;
+    scopes: McpScope[];
+  };
 }
 
 /**

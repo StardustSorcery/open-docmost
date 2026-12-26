@@ -8,7 +8,7 @@ import { useTranslation } from "react-i18next";
 import ReadonlyPageEditor from "@/features/editor/readonly-page-editor.tsx";
 import { PagesByLabelContext } from "@/features/editor/components/pages-by-label/pages-by-label-context";
 import { SpaceHomeContext } from "@/features/editor/components/subpages/space-home-context";
-import { BaseView } from "@/ee/base/components/base-view";
+import { BaseRowPageHeader, BaseView } from "@/open-base";
 import { usePageQuery } from "@/features/page/queries/page-query.ts";
 import { buildPageUrl } from "@/features/page/page.utils.ts";
 import { userAtom } from "@/features/user/atoms/current-user-atom.ts";
@@ -16,10 +16,7 @@ import { DocumentTitle } from "@/components/ui/document-title.tsx";
 import SpacePublicNotice from "@/features/public-space/components/space-public-notice.tsx";
 import SpaceHomePageSkeleton from "@/features/space/components/space-home-page-skeleton.tsx";
 import { PublicPageCover } from "@/features/page-cover/components/public-page-cover.tsx";
-import {
-  ISpace,
-  ISpaceHomePage,
-} from "@/features/space/types/space.types.ts";
+import { ISpace, ISpaceHomePage } from "@/features/space/types/space.types.ts";
 
 type SpaceHomePageViewProps = {
   space: ISpace;
@@ -90,7 +87,9 @@ export default function SpaceHomePageView({
         />
       )}
 
-      <PagesByLabelContext.Provider value={{ pageId: page.id, spaceId: space.id }}>
+      <PagesByLabelContext.Provider
+        value={{ pageId: page.id, spaceId: space.id }}
+      >
         <Container fluid={fluid} size={!fluid && 900} pb="xl">
           <SpacePublicNotice space={space} />
           {page.isBase ? (
@@ -100,6 +99,13 @@ export default function SpaceHomePageView({
               <SpaceHomeContext.Provider
                 value={{ pageId: page.id, spaceId: space.id }}
               >
+                {Boolean(page.parentPageId) && (
+                  <BaseRowPageHeader
+                    bodyPageId={page.id}
+                    editable={false}
+                    variant="public"
+                  />
+                )}
                 <ReadonlyPageEditor
                   key={`${page.id}:${page.updatedAt}`}
                   title={page.title}

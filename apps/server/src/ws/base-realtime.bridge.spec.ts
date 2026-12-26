@@ -31,6 +31,9 @@ describe('BaseRealtimeBridge', () => {
       handleDisconnect: jest.fn().mockResolvedValue(undefined),
       removeUsersFromSpaceBases: jest.fn().mockResolvedValue(undefined),
       removeSubscribersWithoutAccess: jest.fn().mockResolvedValue(undefined),
+      removeSpaceSubscribersWithoutAccess: jest
+        .fn()
+        .mockResolvedValue(undefined),
     };
 
     mockModuleRef = {
@@ -59,6 +62,7 @@ describe('BaseRealtimeBridge', () => {
     await bridge.handleDisconnect(fakeClient);
     await bridge.removeUsersFromSpaceBases(['user-1', 'user-2'], 'space-1');
     await bridge.removeSubscribersWithoutAccess(['page-1', 'page-2']);
+    await bridge.removeSpaceSubscribersWithoutAccess('space-1');
 
     expect(mockModuleRef.get).toHaveBeenCalledTimes(1);
     expect(mockModuleRef.get).toHaveBeenCalledWith(OPEN_BASE_WS_SERVICE, {
@@ -83,6 +87,9 @@ describe('BaseRealtimeBridge', () => {
     expect(
       mockOpenBaseWsService.removeSubscribersWithoutAccess,
     ).toHaveBeenCalledWith(['page-1', 'page-2']);
+    expect(
+      mockOpenBaseWsService.removeSpaceSubscribersWithoutAccess,
+    ).toHaveBeenCalledWith('space-1');
   });
 
   it('safely no-ops across all 6 methods when neither EE class nor OPEN_BASE_WS_SERVICE is available', async () => {
@@ -110,6 +117,9 @@ describe('BaseRealtimeBridge', () => {
     await expect(
       bridge.removeSubscribersWithoutAccess(['p1']),
     ).resolves.toBeUndefined();
+    await expect(
+      bridge.removeSpaceSubscribersWithoutAccess('s1'),
+    ).resolves.toBeUndefined();
   });
 
   it('prefers the primary service class when loadServiceClass() returns one', () => {
@@ -121,6 +131,9 @@ describe('BaseRealtimeBridge', () => {
       handleDisconnect: jest.fn().mockResolvedValue(undefined),
       removeUsersFromSpaceBases: jest.fn().mockResolvedValue(undefined),
       removeSubscribersWithoutAccess: jest.fn().mockResolvedValue(undefined),
+      removeSpaceSubscribersWithoutAccess: jest
+        .fn()
+        .mockResolvedValue(undefined),
     };
 
     mockModuleRef.get.mockImplementation((token: unknown) => {

@@ -9,7 +9,6 @@ import React, {
 import { Button, Group, Skeleton, Stack, Text } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { IndexeddbPersistence } from "y-indexeddb";
 import { WebSocketStatus } from "@hocuspocus/provider";
 import {
   HocuspocusProviderWebsocketComponent,
@@ -46,7 +45,7 @@ import { useSeedCollabProviderState } from "@/features/editor/hooks/use-seed-col
 import {
   currentPageEditModeAtom,
   lightboxRequestAtom,
-  pageEditorAtom,
+  pageEditorBindingAtom,
   readOnlyEditorAtom,
   yjsConnectionStatusAtom,
   yjsSyncedAtom,
@@ -69,7 +68,6 @@ import { createMentionAction } from "@/features/editor/components/link/internal-
 import { EditorLinkMenu } from "@/features/editor/components/link/link-menu";
 import PdfMenu from "@/features/editor/components/pdf/pdf-menu";
 import { uploadPdfAction } from "@/features/editor/components/pdf/upload-pdf-action";
-import SubpagesMenu from "@/features/editor/components/subpages/subpages-menu";
 import { TableHandlesLayer } from "@/features/editor/components/table/handle/table-handles-layer";
 import TableMenu from "@/features/editor/components/table/table-menu";
 import { TransclusionLookupProvider } from "@/features/editor/components/transclusion/transclusion-lookup-context";
@@ -91,11 +89,6 @@ import type {
   IBaseRowBodyPageSummary,
 } from "../../types/open-base.types";
 
-const writablePageEditorAtom = pageEditorAtom as unknown as WritableAtom<
-  Editor | null,
-  [Editor | null],
-  void
->;
 const writableReadOnlyEditorAtom =
   readOnlyEditorAtom as unknown as WritableAtom<
     Editor | null,
@@ -392,12 +385,13 @@ function handleRowBodyPaste(
   const hasHtmlTable = Boolean(htmlData && /<table[\s>]/i.test(htmlData));
   if (event.clipboardData?.files?.length && !hasHtmlTable) {
     event.preventDefault();
+    const uploadTarget = { pageId: bodyPageId };
     for (const file of event.clipboardData.files) {
       const pos = editor.state.selection.from;
-      uploadImageAction(file, editor, pos, bodyPageId);
-      uploadVideoAction(file, editor, pos, bodyPageId);
-      uploadPdfAction(file, editor, pos, bodyPageId);
-      uploadAttachmentAction(file, editor, pos, bodyPageId);
+      uploadImageAction(file, editor, pos, uploadTarget);
+      uploadVideoAction(file, editor, pos, uploadTarget);
+      uploadPdfAction(file, editor, pos, uploadTarget);
+      uploadAttachmentAction(file, editor, pos, uploadTarget);
     }
     return true;
   }
@@ -413,16 +407,17 @@ function handleRowBodyFileDrop(
 ): boolean {
   if (!moved && event.dataTransfer?.files?.length) {
     event.preventDefault();
+    const uploadTarget = { pageId: bodyPageId };
     for (const file of event.dataTransfer.files) {
       const coordinates = editor.view.posAtCoords({
         left: event.clientX,
         top: event.clientY,
       });
       const targetPos = coordinates?.pos ?? -1;
-      uploadImageAction(file, editor, targetPos, bodyPageId);
-      uploadVideoAction(file, editor, targetPos, bodyPageId);
-      uploadPdfAction(file, editor, targetPos, bodyPageId);
-      uploadAttachmentAction(file, editor, targetPos, bodyPageId);
+      uploadImageAction(file, editor, targetPos, uploadTarget);
+      uploadVideoAction(file, editor, targetPos, uploadTarget);
+      uploadPdfAction(file, editor, targetPos, uploadTarget);
+      uploadAttachmentAction(file, editor, targetPos, uploadTarget);
     }
     return true;
   }
@@ -448,10 +443,8 @@ function ScopedCollabBodyEditor({
   }, [onHasContentChange]);
 
   const [currentUser] = useAtom(currentUserAtom);
-  const setEditor = useSetAtom(writablePageEditorAtom);
+  const setPageEditorBinding = useSetAtom(pageEditorBindingAtom);
   const [lightboxRequest, setLightboxRequest] = useAtom(lightboxRequestAtom);
-  const [isLocalSynced, setIsLocalSynced] = useState(false);
-  const [hasLocalSyncedOnce, setHasLocalSyncedOnce] = useState(false);
   const [isRemoteSynced, setIsRemoteSynced] = useState(() =>
     Boolean(provider.isSynced),
   );
@@ -466,26 +459,13 @@ function ScopedCollabBodyEditor({
   const [, setYjsConnectionStatus] = useAtom(yjsConnectionStatusAtom);
   const [, setYjsSynced] = useAtom(yjsSyncedAtom);
 
+  useLayoutEffect(
+    () => getCollabSocket().bindRoom?.(provider, () => true),
+    [bodyPage.id, provider],
+  );
   useEffect(() => {
-    let cancelled = false;
-    const local = new IndexeddbPersistence(
-      provider.configuration.name,
-      provider.document,
-    );
-    const handleLocalSynced = () => {
-      if (cancelled) return;
-      setIsLocalSynced(true);
-      setHasLocalSyncedOnce(true);
-    };
-    local.on("synced", handleLocalSynced);
-    if ((local as { synced?: boolean }).synced) {
-      void Promise.resolve().then(handleLocalSynced);
-    }
-    return () => {
-      cancelled = true;
-      void local.destroy();
-    };
-  }, [provider]);
+    getCollabSocket().resume?.(provider);
+  }, [provider, isRemoteSynced]);
 
   useHocuspocusEvent("synced", ({ state }) => {
     setIsRemoteSynced(state);
@@ -497,6 +477,8 @@ function ScopedCollabBodyEditor({
     setYjsConnectionStatus(status);
     if (status === WebSocketStatus.Connected) {
       setHasConnectedOnce(true);
+    } else if (status === WebSocketStatus.Disconnected) {
+      setIsRemoteSynced(false);
     }
   });
   useSeedCollabProviderState(provider, {
@@ -598,7 +580,11 @@ function ScopedCollabBodyEditor({
       },
       onCreate({ editor: createdEditor }) {
         if (createdEditor) {
-          setEditor(createdEditor as unknown as Editor);
+          setPageEditorBinding({
+            pageId: bodyPage.id,
+            editor: createdEditor as unknown as CoreEditor,
+            editable: true,
+          });
           (createdEditor.storage as unknown as Record<string, unknown>).pageId =
             bodyPage.id;
           editorRef.current = createdEditor;
@@ -616,29 +602,32 @@ function ScopedCollabBodyEditor({
   );
 
   useLayoutEffect(() => {
-    if (editor && !editor.isDestroyed) {
-      setEditor(editor as unknown as Editor);
-      editorRef.current = editor;
-    }
-  }, [editor, setEditor]);
+    if (!editor || editor.isDestroyed) return;
+    editorRef.current = editor;
+    const binding = {
+      pageId: bodyPage.id,
+      editor: editor as unknown as CoreEditor,
+      editable: true,
+    };
+    setPageEditorBinding(binding);
+    return () => {
+      setPageEditorBinding((current) => (current === binding ? null : current));
+    };
+  }, [bodyPage.id, editor, setPageEditorBinding]);
 
   const editorIsEditable = useEditorState({
     editor,
     selector: (ctx) => ctx.editor?.isEditable ?? false,
   });
 
-  const isSynced = isLocalSynced && isRemoteSynced;
+  const isSynced = isRemoteSynced;
 
   useEffect(() => {
     setYjsSynced(isSynced);
     return () => setYjsSynced(false);
   }, [isSynced, setYjsSynced]);
 
-  const showStatic = !(
-    hasConnectedOnce &&
-    hasLocalSyncedOnce &&
-    hasRemoteSyncedOnce
-  );
+  const showStatic = !(hasConnectedOnce && hasRemoteSyncedOnce);
 
   if (showStatic) {
     return (
@@ -667,7 +656,6 @@ function ScopedCollabBodyEditor({
             <VideoMenu editor={editor} />
             <PdfMenu editor={editor} />
             <CalloutMenu editor={editor} />
-            <SubpagesMenu editor={editor} />
             <ExcalidrawMenu editor={editor} />
             <DrawioMenu editor={editor} />
             <ColumnsMenu editor={editor} />

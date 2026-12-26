@@ -4,6 +4,11 @@ import { listApiKeyReadRoutes } from '../../../test/api-key-read-routes.helper';
 const READ_ROUTES = [
   'GET /files/:fileId/:fileName',
   'POST /attachments/diagram-history',
+  'POST /bases/export-csv',
+  'POST /bases/info',
+  'POST /bases/rows/by-body-page',
+  'POST /bases/rows/page-content',
+  'POST /bases/rows/query',
   'POST /comments',
   'POST /comments/info',
   'POST /favorites',

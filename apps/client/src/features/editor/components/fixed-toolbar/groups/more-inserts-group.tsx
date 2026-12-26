@@ -204,7 +204,8 @@ function MoreInsertsMenuItems({
             style={{ opacity: hasBases ? undefined : 0.7 }}
             rightSection={!hasBases && <UpgradeBadge />}
             onClick={() => {
-              if (hasBases) insertBaseEmbedBlock(editor, { template: "kanban" });
+              if (hasBases)
+                insertBaseEmbedBlock(editor, { template: "kanban" });
             }}
           >
             {t("Kanban")}
@@ -212,16 +213,17 @@ function MoreInsertsMenuItems({
         </Tooltip>
       )}
       {!templateMode && (
-        <Tooltip label={upgradeLabel} disabled={hasBases} position="right">
+        <Tooltip label={upgradeLabel} disabled={hasTimeline} position="right">
           <Menu.Item
             leftSection={<IconCalendarMonth size={16} />}
-            aria-disabled={!hasBases}
-            disabled={hasBases && !canInsert("base")}
-            closeMenuOnClick={hasBases}
-            style={{ opacity: hasBases ? undefined : 0.7 }}
-            rightSection={!hasBases && <UpgradeBadge />}
+            aria-disabled={!hasTimeline}
+            disabled={hasTimeline && !canInsert("base")}
+            closeMenuOnClick={hasTimeline}
+            style={{ opacity: hasTimeline ? undefined : 0.7 }}
+            rightSection={!hasTimeline && <UpgradeBadge />}
             onClick={() => {
-              if (hasBases) insertBaseEmbedBlock(editor, { template: "calendar" });
+              if (hasTimeline)
+                insertBaseEmbedBlock(editor, { template: "calendar" });
             }}
           >
             {t("Calendar")}
@@ -247,16 +249,17 @@ function MoreInsertsMenuItems({
         </Tooltip>
       )}
       {!templateMode && isBetaBaseForms() && (
-        <Tooltip label={upgradeLabel} disabled={hasBases} position="right">
+        <Tooltip label={upgradeLabel} disabled={hasTimeline} position="right">
           <Menu.Item
             leftSection={<IconForms size={16} />}
-            aria-disabled={!hasBases}
-            disabled={hasBases && !canInsert("base")}
-            closeMenuOnClick={hasBases}
-            style={{ opacity: hasBases ? undefined : 0.7 }}
-            rightSection={!hasBases && <UpgradeBadge />}
+            aria-disabled={!hasTimeline}
+            disabled={hasTimeline && !canInsert("base")}
+            closeMenuOnClick={hasTimeline}
+            style={{ opacity: hasTimeline ? undefined : 0.7 }}
+            rightSection={!hasTimeline && <UpgradeBadge />}
             onClick={() => {
-              if (hasBases) insertBaseEmbedBlock(editor, { template: "form" });
+              if (hasTimeline)
+                insertBaseEmbedBlock(editor, { template: "form" });
             }}
           >
             {t("Form")}

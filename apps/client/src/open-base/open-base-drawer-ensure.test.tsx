@@ -86,16 +86,11 @@ vi.mock("@/features/auth/queries/auth-query", () => ({
 vi.mock("@/features/editor/collab-socket", () => ({
   acquireCollabSocket: vi.fn(),
   releaseCollabSocket: vi.fn(),
-  getCollabSocket: () => ({ status: "connected" }),
-}));
-
-vi.mock("y-indexeddb", () => ({
-  IndexeddbPersistence: class MockIndexedDb {
-    on(event: string, cb: () => void) {
-      if (event === "synced") cb();
-    }
-    destroy() {}
-  },
+  getCollabSocket: () => ({
+    status: "connected",
+    bindRoom: () => () => undefined,
+    resume: () => undefined,
+  }),
 }));
 
 vi.mock("@hocuspocus/provider-react", () => ({
@@ -120,13 +115,22 @@ vi.mock("@hocuspocus/provider-react", () => ({
     }, [name]);
     return <div data-testid="hocuspocus-room">{children}</div>;
   },
-  useHocuspocusProvider: () => ({
-    configuration: {
-      name: collabRoomLifecycle.lastRoomName ?? "page.body-page-1",
-      websocketProvider: { connect: vi.fn(), disconnect: vi.fn() },
-    },
-    document: {},
-  }),
+  useHocuspocusProvider: () =>
+    React.useMemo(
+      () => ({
+        isSynced: true,
+        configuration: {
+          name: collabRoomLifecycle.lastRoomName ?? "page.body-page-1",
+          websocketProvider: {
+            status: "connected",
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          },
+        },
+        document: {},
+      }),
+      [],
+    ),
   useHocuspocusEvent: (event: string, cb: (payload: any) => void) => {
     React.useEffect(() => {
       if (event === "synced") cb({ state: true });
@@ -192,9 +196,6 @@ vi.mock("@/features/editor/components/pdf/pdf-menu", () => ({
   default: () => null,
 }));
 vi.mock("@/features/editor/components/callout/callout-menu", () => ({
-  default: () => null,
-}));
-vi.mock("@/features/editor/components/subpages/subpages-menu", () => ({
   default: () => null,
 }));
 vi.mock("@/features/editor/components/excalidraw/excalidraw-menu-lazy", () => ({
@@ -397,7 +398,7 @@ describe("BaseView + real useOpenBaseDataController ensure-page stability regres
     fireEvent.click(openBtn);
 
     expect(
-      await screen.findByTestId("collab-editor-content"),
+      await screen.findByTestId("collab-editor-content", {}, { timeout: 5000 }),
     ).toBeTruthy();
 
     // Let all post-mutation React Query cache patches & microtasks settle

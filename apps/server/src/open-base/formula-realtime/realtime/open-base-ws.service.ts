@@ -183,6 +183,13 @@ export class OpenBaseWsService
     }
   }
 
+  async removeSpaceSubscribersWithoutAccess(spaceId: string): Promise<void> {
+    if (!spaceId) return;
+    const pageIds = Array.from(this.pageIdsBySpaceId.get(spaceId) ?? []);
+    if (pageIds.length === 0) return;
+    await this.removeSubscribersWithoutAccess(pageIds);
+  }
+
   publishBaseEvent<TPayload = Record<string, unknown>>(
     event: Omit<
       BaseRealtimeOutboundEvent<TPayload>,

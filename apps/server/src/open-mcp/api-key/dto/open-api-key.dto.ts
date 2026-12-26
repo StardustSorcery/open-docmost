@@ -1,7 +1,10 @@
 import { OmitType } from '@nestjs/mapped-types';
 import { Transform } from 'class-transformer';
 import {
+  ArrayNotEmpty,
+  IsArray,
   IsBoolean,
+  IsIn,
   IsISO8601,
   IsNotEmpty,
   IsOptional,
@@ -34,6 +37,12 @@ export class CreateApiKeyDto {
   @IsOptional()
   @IsISO8601()
   expiresAt?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayNotEmpty()
+  @IsIn(['read', 'write'], { each: true })
+  scopes?: Array<'read' | 'write'>;
 }
 
 export class UpdateApiKeyDto {

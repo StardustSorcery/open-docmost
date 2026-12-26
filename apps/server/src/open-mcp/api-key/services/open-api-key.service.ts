@@ -26,6 +26,8 @@ import {
 } from '../../../integrations/audit/audit.service';
 import {
   IOpenApiKeyValidator,
+  MCP_SCOPES,
+  McpScope,
   ValidatedApiKeyResult,
 } from '../../open-mcp.interfaces';
 import { ApiKeySummary, OpenApiKeyRepo } from '../repos/open-api-key.repo';
@@ -117,8 +119,18 @@ export class OpenApiKeyService implements IOpenApiKeyValidator {
       );
     }
 
+    let scopes: McpScope[] = ['read', 'write'];
+    if (dto.scopes !== undefined) {
+      const normalized = this.normalizeScopes(dto.scopes, false);
+      if (normalized.length === 0) {
+        throw new BadRequestException('Invalid API key scopes');
+      }
+      scopes = normalized;
+    }
+
     const apiKey = await this.apiKeyRepo.insertApiKey({
       name: trimmedName,
+      scopes: JSON.stringify(scopes) as any,
       creatorId: user.id,
       workspaceId: workspace.id,
       expiresAt,
@@ -131,16 +143,19 @@ export class OpenApiKeyService implements IOpenApiKeyValidator {
       expiresIn,
     });
 
+    const resolvedScopes = this.normalizeScopes(apiKey.scopes ?? scopes, true);
+
     await this.auditService.log({
       event: AuditEvent.API_KEY_CREATED,
       resourceType: AuditResource.API_KEY,
       resourceId: apiKey.id,
-      metadata: { name: apiKey.name },
+      metadata: { name: apiKey.name, scopes: resolvedScopes },
     });
 
     return {
       id: apiKey.id,
       name: apiKey.name,
+      scopes: resolvedScopes,
       token,
       creatorId: apiKey.creatorId,
       workspaceId: apiKey.workspaceId,
@@ -280,10 +295,50 @@ export class OpenApiKeyService implements IOpenApiKeyValidator {
     await this.apiKeyRepo.touchLastUsedAt(apiKey.id, payload.workspaceId);
     this.auditService.setActorType('api_key');
 
+    const scopes = this.normalizeScopes(
+      apiKey.scopes,
+      apiKey.scopes === undefined || apiKey.scopes === null,
+    );
+
     return {
       user,
       workspace,
       apiKeyId: apiKey.id,
+      apiKey: {
+        id: apiKey.id,
+        scopes,
+      },
     };
+  }
+
+  private normalizeScopes(
+    rawScopes: unknown,
+    defaultWhenUnset: boolean,
+  ): McpScope[] {
+    if (rawScopes === undefined || rawScopes === null) {
+      return defaultWhenUnset ? ['read', 'write'] : [];
+    }
+
+    let parsed = rawScopes;
+    if (typeof parsed === 'string') {
+      try {
+        parsed = JSON.parse(parsed);
+      } catch {
+        return [];
+      }
+    }
+
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+
+    const allowed = new Set<string>(MCP_SCOPES);
+    const selected = new Set<McpScope>();
+    for (const item of parsed) {
+      if (typeof item === 'string' && allowed.has(item)) {
+        selected.add(item as McpScope);
+      }
+    }
+    return MCP_SCOPES.filter((scope) => selected.has(scope));
   }
 }

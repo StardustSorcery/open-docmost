@@ -20,6 +20,7 @@ export interface ApiKeyCreatorSummary {
 export interface ApiKeySummary {
   id: string;
   name: string | null;
+  scopes?: unknown;
   creatorId: string;
   workspaceId: string;
   expiresAt: Date | null;
@@ -38,6 +39,7 @@ export class OpenApiKeyRepo {
   > = [
     'id',
     'name',
+    'scopes',
     'creatorId',
     'workspaceId',
     'expiresAt',

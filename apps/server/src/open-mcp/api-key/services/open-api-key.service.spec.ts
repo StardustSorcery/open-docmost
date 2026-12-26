@@ -328,12 +328,13 @@ describe('OpenApiKeyService', () => {
           event: AuditEvent.API_KEY_CREATED,
           resourceType: AuditResource.API_KEY,
           resourceId: apiKeyId,
-          metadata: { name: 'MCP Desktop Key' },
+          metadata: { name: 'MCP Desktop Key', scopes: ['read', 'write'] },
         }),
       );
       expect(result).toEqual({
         id: apiKeyId,
         name: 'MCP Desktop Key',
+        scopes: ['read', 'write'],
         token: signedJwt,
         creatorId: memberUser.id,
         workspaceId: workspace.id,
@@ -819,6 +820,32 @@ describe('OpenApiKeyService', () => {
         user: memberUser,
         workspace,
         apiKeyId,
+        apiKey: {
+          id: apiKeyId,
+          scopes: ['read', 'write'],
+        },
+      });
+    });
+
+    it('preserves read-only scopes on apiKey in validateApiKey for JwtAuthGuard enforcement', async () => {
+      const workspace = buildWorkspace();
+      apiKeyRepo.findActiveById.mockResolvedValue(
+        buildActiveKey({ scopes: ['read'] }) as any,
+      );
+      workspaceRepo.findById.mockResolvedValue(workspace);
+      userRepo.findById.mockResolvedValue(memberUser);
+      apiKeyRepo.touchLastUsedAt.mockResolvedValue(undefined as any);
+
+      const result = await service.validateApiKey(validPayload);
+
+      expect(result).toEqual({
+        user: memberUser,
+        workspace,
+        apiKeyId,
+        apiKey: {
+          id: apiKeyId,
+          scopes: ['read'],
+        },
       });
     });
 
@@ -840,6 +867,10 @@ describe('OpenApiKeyService', () => {
         user: memberUser,
         workspace: restrictedWorkspace,
         apiKeyId,
+        apiKey: {
+          id: apiKeyId,
+          scopes: ['read', 'write'],
+        },
       });
       expect(apiKeyRepo.touchLastUsedAt).toHaveBeenCalledWith(
         apiKeyId,

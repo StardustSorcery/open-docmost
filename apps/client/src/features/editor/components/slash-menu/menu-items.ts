@@ -428,6 +428,7 @@ const CommandGroups: SlashMenuGroupedItemsType = {
       description: "Insert a calendar on this page",
       searchTerms: ["calendar", "schedule", "events", "planner", "database"],
       icon: IconCalendarMonth,
+      requiresFeature: Feature.BASE_TIMELINE,
       requiresBases: true,
       command: ({ editor, range }: CommandProps) => {
         insertBaseEmbedBlock(editor, { range, template: "calendar" });
@@ -449,6 +450,7 @@ const CommandGroups: SlashMenuGroupedItemsType = {
       description: "Insert a form that collects responses into a base",
       searchTerms: ["form", "survey", "questionnaire", "responses", "database"],
       icon: IconForms,
+      requiresFeature: Feature.BASE_TIMELINE,
       requiresBases: true,
       disable: () => !isBetaBaseForms(),
       command: ({ editor, range }: CommandProps) => {
@@ -604,7 +606,14 @@ const CommandGroups: SlashMenuGroupedItemsType = {
     {
       title: "Emoji",
       description: "Insert emoji.",
-      searchTerms: ["emoji", "icon", "smiley", "emoticon", "symbol", "reaction"],
+      searchTerms: [
+        "emoji",
+        "icon",
+        "smiley",
+        "emoticon",
+        "symbol",
+        "reaction",
+      ],
       icon: IconMoodSmile,
       command: ({ editor, range }: CommandProps) => {
         editor.chain().focus().deleteRange(range).insertContent(":").run();
@@ -870,13 +879,24 @@ const CommandGroups: SlashMenuGroupedItemsType = {
     {
       title: "SharePoint file",
       description: "Embed a SharePoint file",
-      searchTerms: ["sharepoint", "onedrive", "microsoft", "office", "word", "excel", "powerpoint", "m365"],
+      searchTerms: [
+        "sharepoint",
+        "onedrive",
+        "microsoft",
+        "office",
+        "word",
+        "excel",
+        "powerpoint",
+        "m365",
+      ],
       icon: Microsoft365Icon,
       disable: () => isCloud(),
       command: ({ editor, range }: CommandProps) => {
         if (!isIntegrationInstalled("microsoft_365")) {
           notifications.show({
-            message: i18n.t("Ask a workspace admin to install the Microsoft 365 integration first"),
+            message: i18n.t(
+              "Ask a workspace admin to install the Microsoft 365 integration first",
+            ),
             color: "red",
           });
           return;
