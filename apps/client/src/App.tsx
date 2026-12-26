@@ -3,14 +3,18 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import Layout from "@/components/layouts/global/layout.tsx";
 import { Error404 } from "@/components/ui/error-404.tsx";
 import { isCloud } from "@/lib/config.ts";
-import { lazyWithPrefetch, prefetchLazyComponents } from "@/lib/lazy-prefetch.ts";
+import {
+  lazyWithPrefetch,
+  prefetchLazyComponents,
+} from "@/lib/lazy-prefetch.ts";
 import { useTranslation } from "react-i18next";
 import { useRedirectToCloudSelect } from "@/ee/hooks/use-redirect-to-cloud-select.tsx";
 import { useTrackOrigin } from "@/hooks/use-track-origin";
 import { OpenDocLinkMapper } from "@/open-mcp/open-doc-link-mapper.tsx";
 
-
-const SetupWorkspace = lazyWithPrefetch(() => import("@/pages/auth/setup-workspace.tsx"));
+const SetupWorkspace = lazyWithPrefetch(
+  () => import("@/pages/auth/setup-workspace.tsx"),
+);
 const LoginPage = lazyWithPrefetch(() => import("@/pages/auth/login"));
 const Home = lazyWithPrefetch(() => import("@/pages/dashboard/home"));
 const Page = lazyWithPrefetch(() => import("@/pages/page/page"), {
@@ -26,28 +30,58 @@ const WorkspaceSettings = lazyWithPrefetch(
   () => import("@/pages/settings/workspace/workspace-settings"),
 );
 const Groups = lazyWithPrefetch(() => import("@/pages/settings/group/groups"));
-const GroupInfo = lazyWithPrefetch(() => import("./pages/settings/group/group-info"));
-const Spaces = lazyWithPrefetch(() => import("@/pages/settings/space/spaces.tsx"));
+const GroupInfo = lazyWithPrefetch(
+  () => import("./pages/settings/group/group-info"),
+);
+const Spaces = lazyWithPrefetch(
+  () => import("@/pages/settings/space/spaces.tsx"),
+);
 const AccountPreferences = lazyWithPrefetch(
   () => import("@/pages/settings/account/account-preferences.tsx"),
 );
-const SpaceHome = lazyWithPrefetch(() => import("@/pages/space/space-home.tsx"));
-const PageRedirect = lazyWithPrefetch(() => import("@/pages/page/page-redirect.tsx"));
-const InviteSignup = lazyWithPrefetch(() => import("@/pages/auth/invite-signup.tsx"));
-const ForgotPassword = lazyWithPrefetch(() => import("@/pages/auth/forgot-password.tsx"));
-const PasswordReset = lazyWithPrefetch(() => import("./pages/auth/password-reset"));
-const Billing = lazyWithPrefetch(() => import("@/ee/billing/pages/billing.tsx"));
+const SpaceHome = lazyWithPrefetch(
+  () => import("@/pages/space/space-home.tsx"),
+);
+const PageRedirect = lazyWithPrefetch(
+  () => import("@/pages/page/page-redirect.tsx"),
+);
+const InviteSignup = lazyWithPrefetch(
+  () => import("@/pages/auth/invite-signup.tsx"),
+);
+const ForgotPassword = lazyWithPrefetch(
+  () => import("@/pages/auth/forgot-password.tsx"),
+);
+const PasswordReset = lazyWithPrefetch(
+  () => import("./pages/auth/password-reset"),
+);
+const Billing = lazyWithPrefetch(
+  () => import("@/ee/billing/pages/billing.tsx"),
+);
 const CloudLogin = lazyWithPrefetch(() => import("@/ee/pages/cloud-login.tsx"));
-const CreateWorkspace = lazyWithPrefetch(() => import("@/ee/pages/create-workspace.tsx"));
-const Security = lazyWithPrefetch(() => import("@/ee/security/pages/security.tsx"));
-const License = lazyWithPrefetch(() => import("@/ee/licence/pages/license.tsx"));
-const SharedPage = lazyWithPrefetch(() => import("@/pages/share/shared-page.tsx"));
-const PdfRenderPage = lazyWithPrefetch(() => import("@/ee/pdf-export/pdf-render-page.tsx"));
-const Shares = lazyWithPrefetch(() => import("@/pages/settings/shares/shares.tsx"));
+const CreateWorkspace = lazyWithPrefetch(
+  () => import("@/ee/pages/create-workspace.tsx"),
+);
+const Security = lazyWithPrefetch(
+  () => import("@/ee/security/pages/security.tsx"),
+);
+const License = lazyWithPrefetch(
+  () => import("@/ee/licence/pages/license.tsx"),
+);
+const SharedPage = lazyWithPrefetch(
+  () => import("@/pages/share/shared-page.tsx"),
+);
+const PdfRenderPage = lazyWithPrefetch(
+  () => import("@/ee/pdf-export/pdf-render-page.tsx"),
+);
+const Shares = lazyWithPrefetch(
+  () => import("@/pages/settings/shares/shares.tsx"),
+);
 const ShareLayout = lazyWithPrefetch(
   () => import("@/features/share/components/share-layout.tsx"),
 );
-const ShareRedirect = lazyWithPrefetch(() => import("@/pages/share/share-redirect.tsx"));
+const ShareRedirect = lazyWithPrefetch(
+  () => import("@/pages/share/share-redirect.tsx"),
+);
 const PublicSpacePage = lazyWithPrefetch(
   () => import("@/pages/public-space/public-space-page.tsx"),
 );
@@ -68,26 +102,46 @@ const MfaSetupRequiredPage = lazyWithPrefetch(() =>
     default: m.MfaSetupRequiredPage,
   })),
 );
-const SpaceTrash = lazyWithPrefetch(() => import("@/pages/space/space-trash.tsx"));
-const UserApiKeys = lazyWithPrefetch(() => import("@/ee/api-key/pages/user-api-keys"));
+const SpaceTrash = lazyWithPrefetch(
+  () => import("@/pages/space/space-trash.tsx"),
+);
+const UserApiKeys = lazyWithPrefetch(
+  () => import("@/ee/api-key/pages/user-api-keys"),
+);
 const WorkspaceApiKeys = lazyWithPrefetch(
   () => import("@/ee/api-key/pages/workspace-api-keys"),
 );
-const AiSettings = lazyWithPrefetch(() => import("@/ee/ai/pages/ai-settings.tsx"));
-const BasePage = lazyWithPrefetch(() => import("@/ee/base/pages/base-page.tsx"));
-const AuditLogs = lazyWithPrefetch(() => import("@/ee/audit/pages/audit-logs.tsx"));
+const AiSettings = lazyWithPrefetch(
+  () => import("@/ee/ai/pages/ai-settings.tsx"),
+);
+const BasePage = lazyWithPrefetch(() =>
+  import("@/open-base").then((m) => ({
+    default: m.BasePage,
+  })),
+);
+const AuditLogs = lazyWithPrefetch(
+  () => import("@/ee/audit/pages/audit-logs.tsx"),
+);
 const VerifiedPages = lazyWithPrefetch(
   () => import("@/ee/page-verification/pages/verified-pages.tsx"),
 );
-const TemplateList = lazyWithPrefetch(() => import("@/ee/template/pages/template-list"));
+const TemplateList = lazyWithPrefetch(
+  () => import("@/ee/template/pages/template-list"),
+);
 const TemplateEditor = lazyWithPrefetch(
   () => import("@/ee/template/pages/template-editor"),
 );
-const FavoritesPage = lazyWithPrefetch(() => import("@/pages/favorites/favorites-page"));
+const FavoritesPage = lazyWithPrefetch(
+  () => import("@/pages/favorites/favorites-page"),
+);
 const AiChat = lazyWithPrefetch(() => import("@/ee/ai-chat/pages/ai-chat.tsx"));
-const VerifyEmail = lazyWithPrefetch(() => import("@/ee/pages/verify-email.tsx"));
+const VerifyEmail = lazyWithPrefetch(
+  () => import("@/ee/pages/verify-email.tsx"),
+);
 const LabelPage = lazyWithPrefetch(() => import("@/pages/label/label-page"));
-const OAuthConsent = lazyWithPrefetch(() => import("@/ee/oauth/pages/oauth-consent.tsx"));
+const OAuthConsent = lazyWithPrefetch(
+  () => import("@/ee/oauth/pages/oauth-consent.tsx"),
+);
 const Integrations = lazyWithPrefetch(
   () => import("@/features/integration/pages/integrations.tsx"),
 );
@@ -157,7 +211,10 @@ export default function App() {
         <Route
           path={"/integrations/slack/link"}
           element={
-            <Navigate to="/settings/account/connections?connect=slack" replace />
+            <Navigate
+              to="/settings/account/connections?connect=slack"
+              replace
+            />
           }
         />
 
@@ -169,16 +226,10 @@ export default function App() {
           <Route path={"/favorites"} element={<FavoritesPage />} />
           <Route path={"/labels/:labelName"} element={<LabelPage />} />
           <Route path={"/templates"} element={<TemplateList />} />
-          <Route
-            path={"/templates/:templateId"}
-            element={<TemplateEditor />}
-          />
+          <Route path={"/templates/:templateId"} element={<TemplateEditor />} />
           <Route path={"/s/:spaceSlug"} element={<SpaceHome />} />
           <Route path={"/s/:spaceSlug/trash"} element={<SpaceTrash />} />
-          <Route
-            path={"/s/:spaceSlug/p/:pageSlug"}
-            element={<Page />}
-          />
+          <Route path={"/s/:spaceSlug/p/:pageSlug"} element={<Page />} />
 
           <Route path={"/base/:pageId"} element={<BasePage />} />
 

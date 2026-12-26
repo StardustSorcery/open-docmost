@@ -17,6 +17,7 @@ describe('LicenseCheckService', () => {
     Feature.API_KEYS,
     Feature.OAUTH,
     Feature.SECURITY_SETTINGS,
+    Feature.BASES,
   ];
 
   beforeEach(async () => {
@@ -37,7 +38,7 @@ describe('LicenseCheckService', () => {
     service = module.get<LicenseCheckService>(LicenseCheckService);
   });
 
-  it('exports OPEN_SOURCE_FEATURES with SSO, MCP, API keys, OAuth, and security settings', () => {
+  it('exports OPEN_SOURCE_FEATURES with SSO, MCP, API keys, OAuth, security settings, and bases', () => {
     expect(OPEN_SOURCE_FEATURES).toEqual([
       'sso:custom',
       'mcp',
@@ -45,6 +46,7 @@ describe('LicenseCheckService', () => {
       'api:keys',
       'oauth',
       'security:settings',
+      'bases',
     ]);
   });
 

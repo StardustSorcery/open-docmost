@@ -9,6 +9,7 @@ export const OPEN_SOURCE_FEATURES = [
   'api:keys',
   'oauth',
   'security:settings',
+  'bases',
 ] as const;
 
 @Injectable()

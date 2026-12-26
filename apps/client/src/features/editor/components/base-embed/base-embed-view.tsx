@@ -2,9 +2,7 @@ import { NodeViewWrapper, NodeViewProps } from "@tiptap/react";
 import { ActionIcon, Box, Menu, Text } from "@mantine/core";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { BaseView } from "@/ee/base/components/base-view";
-import { BaseTableSkeleton } from "@/ee/base/components/base-table-skeleton";
-import { useBaseQuery } from "@/ee/base/queries/base-query";
+import { BaseTableSkeleton, BaseView, useBaseQuery } from "@/open-base";
 import { pinOffsetWatcher } from "@docmost/editor-ext";
 import { useHasFeature } from "@/ee/hooks/use-feature";
 import { Feature } from "@/ee/features";
@@ -63,9 +61,11 @@ export function BaseEmbedView({ node, editor, deleteNode }: NodeViewProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   // Suppress the query while the slash command awaits the server-assigned
   // pageId; useBaseQuery would otherwise fire with an empty key.
-  const { data: base, isLoading, isError } = useBaseQuery(
-    pendingKey ? "" : pageId ?? "",
-  );
+  const {
+    data: base,
+    isLoading,
+    isError,
+  } = useBaseQuery(pendingKey ? "" : (pageId ?? ""));
   const { data: page } = usePageQuery({ pageId: pageId ?? undefined });
   const clipboard = useClipboard({ timeout: 500 });
 
@@ -125,19 +125,19 @@ export function BaseEmbedView({ node, editor, deleteNode }: NodeViewProps) {
   } else if (!pageId) {
     content = (
       <Box p="md">
-        <Text c="red">Invalid base embed (missing page id)</Text>
+        <Text c="red">{t("Invalid base embed (missing page id)")}</Text>
       </Box>
     );
   } else if (isLoading) {
     content = (
       <Box p="md">
-        <Text c="dimmed">Loading...</Text>
+        <Text c="dimmed">{t("Loading...")}</Text>
       </Box>
     );
   } else if (isError) {
     content = (
       <Box p="md" bg="gray.0" style={{ borderRadius: 8 }}>
-        <Text c="dimmed">You don't have access to this base.</Text>
+        <Text c="dimmed">{t("You don't have access to this base.")}</Text>
       </Box>
     );
   } else {
@@ -145,7 +145,9 @@ export function BaseEmbedView({ node, editor, deleteNode }: NodeViewProps) {
       <BaseView
         pageId={pageId}
         embedded
-        editable={hasBases && editor.isEditable && (base?.permissions?.canEdit ?? false)}
+        editable={
+          hasBases && editor.isEditable && (base?.permissions?.canEdit ?? false)
+        }
       />
     );
   }
@@ -191,7 +193,7 @@ export function BaseEmbedView({ node, editor, deleteNode }: NodeViewProps) {
       )}
       <div data-drag-preview hidden className={classes.dragPreview}>
         <IconTable size={16} />
-        <span>{page?.title?.trim() || "Untitled base"}</span>
+        <span>{page?.title?.trim() || t("Untitled base")}</span>
       </div>
       <div ref={wrapperRef} style={{ minHeight: isCompact ? undefined : 200 }}>
         {content}

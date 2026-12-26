@@ -1,6 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { Server, Socket } from 'socket.io';
+import {
+  IOpenBaseWsService,
+  OPEN_BASE_WS_SERVICE,
+} from '../open-base/open-base.interfaces';
 
 @Injectable()
 export class BaseRealtimeBridge {
@@ -22,12 +26,29 @@ export class BaseRealtimeBridge {
     }
   }
 
-  private resolve(): any {
+  private resolve(): IOpenBaseWsService | null {
     if (this.resolved) return this.svc;
     this.resolved = true;
     const ServiceClass = this.loadServiceClass();
-    if (!ServiceClass) return null;
-    this.svc = this.moduleRef.get(ServiceClass, { strict: false });
+    if (!ServiceClass) {
+      try {
+        this.svc =
+          this.moduleRef.get<IOpenBaseWsService>(OPEN_BASE_WS_SERVICE, {
+            strict: false,
+          }) ?? null;
+      } catch {
+        this.svc = null;
+      }
+      return this.svc;
+    }
+    try {
+      this.svc =
+        this.moduleRef.get<IOpenBaseWsService>(ServiceClass, {
+          strict: false,
+        }) ?? null;
+    } catch {
+      this.svc = null;
+    }
     return this.svc;
   }
 
