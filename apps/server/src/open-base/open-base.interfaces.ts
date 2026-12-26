@@ -206,6 +206,20 @@ export type BaseCellPatchValue = BaseCellValue | null;
 export type BaseCellsMap = Record<string, BaseCellValue>;
 export type BaseCellPatchMap = Record<string, BaseCellPatchValue>;
 
+/**
+ * Reserved metadata key inside `base_rows.cells` (`jsonb`) storing the UUID of
+ * the row's linked rich-text Docmost child page (`pages.id`, `parent_page_id = basePage.id`).
+ * Keys starting with `BASE_RESERVED_CELL_KEY_PREFIX` (`"__"`) are internal-only:
+ * client cell mutation endpoints reject them, coercers/scrubbers preserve them,
+ * and formula/filter/sort/search/CSV iterators ignore them.
+ */
+export const BASE_ROW_PAGE_ID_CELL_KEY = '__pageId' as const;
+export const BASE_RESERVED_CELL_KEY_PREFIX = '__' as const;
+
+export function isReservedBaseCellKey(key: string): boolean {
+  return key.startsWith(BASE_RESERVED_CELL_KEY_PREFIX);
+}
+
 export const FORMULA_ERROR_CODES = [
   '#SYNTAX!',
   '#REF!',
@@ -560,6 +574,35 @@ export interface IBaseRelationRowSummary {
   title: string;
 }
 
+/**
+ * Lightweight indicator attached to `IBaseRow.bodyPage` when the row links to
+ * an alive child `pages` record (`deleted_at IS NULL`, `parent_page_id = basePage.id`).
+ */
+export interface IBaseRowBodyPageIndicator {
+  id: string;
+  slugId: string;
+  hasContent: boolean;
+}
+
+/**
+ * Full summary & ProseMirror document payload for a row's linked rich-text body page.
+ */
+export interface IBaseRowBodyPageSummary {
+  id: string;
+  slugId: string;
+  title: string | null;
+  icon: string | null;
+  spaceId: string;
+  spaceSlug?: string;
+  hasContent: boolean;
+  content: Record<string, unknown> | null;
+  /**
+   * Indicates whether the standalone full-page route is reachable in the active
+   * access context (`false` only on single-page public shares with `includeSubPages: false`).
+   */
+  canOpenFullPage?: boolean;
+}
+
 export interface IBaseRow {
   id: string;
   pageId: string;
@@ -570,6 +613,7 @@ export interface IBaseRow {
   lastUpdatedById: string | null;
   creator?: IBaseUserSummary | null;
   lastUpdatedBy?: IBaseUserSummary | null;
+  bodyPage?: IBaseRowBodyPageIndicator | null;
   workspaceId: string;
   createdAt: string;
   updatedAt: string;
@@ -761,6 +805,44 @@ export interface DeleteBaseRowsRequest {
 export interface IBaseRowsDeleteResponse {
   deletedRowIds: string[];
   deletedCount: number;
+}
+
+/** `POST /api/bases/rows/ensure-page` */
+export interface EnsureBaseRowPageRequest {
+  pageId: string;
+  rowId: string;
+}
+
+export interface IBaseRowEnsurePageResponse {
+  page: IBaseRowBodyPageSummary;
+  row: IBaseRow;
+  created: boolean;
+}
+
+/** `POST /api/bases/rows/page-content` */
+export interface GetBaseRowPageContentRequest extends BasePublicAccessInput {
+  pageId: string;
+  rowId: string;
+}
+
+export interface IBaseRowPageContentResponse {
+  page: IBaseRowBodyPageSummary | null;
+}
+
+/** `POST /api/bases/rows/by-body-page` */
+export interface GetBaseRowByBodyPageRequest extends BasePublicAccessInput {
+  bodyPageId: string;
+}
+
+export interface IBaseRowByBodyPageResponse {
+  found: boolean;
+  basePage?: IBasePageMetadata;
+  row?: IBaseRow;
+  properties?: IBaseProperty[];
+  relationTitles?: Record<string, IBaseRelationRowSummary>;
+  workspaceMembers?: IBaseUserSummary[];
+  candidatePages?: IBasePageSummary[];
+  permissions?: IBasePermissions;
 }
 
 /** `POST /api/bases/views/create` */

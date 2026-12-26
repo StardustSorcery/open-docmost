@@ -32,10 +32,10 @@ flowchart LR
     PasteLink["Paste Base URL\n'Paste as -> Inline base'"]
   end
 
-  subgraph Views["Saved Views"]
+  subgraph Views["Saved Views & Row Pages"]
     TableView["Table View\n(Grid, Resize, Multi-Sort, Filter, Group)"]
     BoardView["Board View\n(Kanban Cards Grouped by Status / Select)"]
-    Drawer["Record Detail Drawer\n(?row=<id> Deep Link)"]
+    Drawer["Record Detail Drawer & Rich-Text Body\n(?row=<id> & Open as Full Page)"]
   end
 
   subgraph Features["Capabilities"]
@@ -155,6 +155,20 @@ dateBetween(now(), prop("Created time"), "days")
 - **Batch Selection & Record Detail Drawer**:
   - Select multiple rows via the left row checkboxes to delete records in batch.
   - Click the expand button on any row (or click a card in Board view) to open the **Record Detail Drawer** (`?row=<rowId>`) and edit all properties in a clean vertical form.
+
+### 5.1 Per-Row Rich-Text Pages (Drawer Body & Full-Page View)
+
+Every record in an Open Base can hold a full collaborative Docmost rich-text document alongside its structured properties:
+
+- **Collaborative Rich-Text Body in the Drawer**:
+  - Below the property list inside the **Record Detail Drawer**, the **Page content** (`本文`) section mounts a live collaborative editor supporting headings, checklists, tables, callouts, code blocks, images, file attachments, diagrams, and slash commands — safely isolated from any host document even when the Base is embedded inline via `/base`.
+  - Rows with non-empty rich-text content display a subtle document badge (**Has page content** / `ページ本文あり`) in both **Table** and **Board** views.
+- **Open as Full Page & Row Properties Header**:
+  - Click **Open as full page** (`フルページで開く`) in the drawer header to open the record at its own canonical page URL (`/s/:spaceSlug/p/:slug`).
+  - When viewing a row as a full page, a **Row Properties** header appears above the document title with a one-click back-link to the parent Base and a collapsible panel where all typed row properties remain directly editable.
+- **Bidirectional Title Sync, Sidebar Hierarchy & Trash Cascade**:
+  - Editing a row's primary `Title` cell updates the linked page's title, and renaming the page from its full-page header automatically updates the row's primary cell and dependent formulas in real time.
+  - Initialized row pages appear nested beneath their parent Base in the Space sidebar tree and breadcrumbs, inherit Space/page permissions and public sharing, and move to Trash automatically when their row is deleted.
 
 ---
 

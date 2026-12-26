@@ -182,6 +182,17 @@ export type BaseCellPatchValue = BaseCellValue | null;
 export type BaseCellsMap = Record<string, BaseCellValue>;
 export type BaseCellPatchMap = Record<string, BaseCellPatchValue>;
 
+/**
+ * Reserved metadata key inside `base_rows.cells` (`jsonb`) storing the UUID of
+ * the row's linked rich-text Docmost child page (`pages.id`, `parent_page_id = basePage.id`).
+ */
+export const BASE_ROW_PAGE_ID_CELL_KEY = "__pageId" as const;
+export const BASE_RESERVED_CELL_KEY_PREFIX = "__" as const;
+
+export function isReservedBaseCellKey(key: string): boolean {
+  return key.startsWith(BASE_RESERVED_CELL_KEY_PREFIX);
+}
+
 export type FormulaErrorCode =
   | "#SYNTAX!"
   | "#REF!"
@@ -330,6 +341,24 @@ export interface IBaseRelationRowSummary {
   title: string;
 }
 
+export interface IBaseRowBodyPageIndicator {
+  id: string;
+  slugId: string;
+  hasContent: boolean;
+}
+
+export interface IBaseRowBodyPageSummary {
+  id: string;
+  slugId: string;
+  title: string | null;
+  icon: string | null;
+  spaceId: string;
+  spaceSlug?: string;
+  hasContent: boolean;
+  content: Record<string, unknown> | null;
+  canOpenFullPage?: boolean;
+}
+
 export interface IBaseRow {
   id: string;
   pageId: string;
@@ -340,6 +369,7 @@ export interface IBaseRow {
   lastUpdatedById: string | null;
   creator?: IBaseUserSummary | null;
   lastUpdatedBy?: IBaseUserSummary | null;
+  bodyPage?: IBaseRowBodyPageIndicator | null;
   workspaceId: string;
   createdAt: string;
   updatedAt: string;
@@ -521,6 +551,41 @@ export interface IBaseRowsDeleteResponse {
   deletedCount: number;
 }
 
+export interface EnsureBaseRowPageInput {
+  pageId: string;
+  rowId: string;
+}
+
+export interface IBaseRowEnsurePageResponse {
+  page: IBaseRowBodyPageSummary;
+  row: IBaseRow;
+  created: boolean;
+}
+
+export interface GetBaseRowPageContentInput extends BasePublicAccessContext {
+  pageId: string;
+  rowId: string;
+}
+
+export interface IBaseRowPageContentResponse {
+  page: IBaseRowBodyPageSummary | null;
+}
+
+export interface GetBaseRowByBodyPageInput extends BasePublicAccessContext {
+  bodyPageId: string;
+}
+
+export interface IBaseRowByBodyPageResponse {
+  found: boolean;
+  basePage?: IBasePageMetadata;
+  row?: IBaseRow;
+  properties?: IBaseProperty[];
+  relationTitles?: Record<string, IBaseRelationRowSummary>;
+  workspaceMembers?: IBaseUserSummary[];
+  candidatePages?: IBasePageSummary[];
+  permissions?: IBasePermissions;
+}
+
 export interface CreateBaseViewInput {
   pageId: string;
   name?: string;
@@ -601,6 +666,35 @@ export type UseCreateBaseMutationResult = UseMutationResult<
   Error,
   CreateBaseInput
 >;
+
+export type UseEnsureBaseRowPageMutationResult = UseMutationResult<
+  IBaseRowEnsurePageResponse,
+  Error,
+  EnsureBaseRowPageInput
+>;
+
+export type UseBaseRowPageContentQueryResult = UseQueryResult<
+  IBaseRowPageContentResponse,
+  Error
+>;
+
+export type UseBaseRowByBodyPageQueryResult = UseQueryResult<
+  IBaseRowByBodyPageResponse,
+  Error
+>;
+
+/**
+ * Props for `<BaseRowPageHeader />` mounted above full-page editors (`page.tsx`,
+ * `shared-page.tsx`, `public-space-page.tsx`) when a page has `parentPageId !== null`
+ * and `POST /api/bases/rows/by-body-page` resolves `found: true`.
+ */
+export interface BaseRowPageHeaderProps {
+  bodyPageId: string;
+  editable?: boolean;
+  publicContext?: BasePublicAccessContext;
+  /** Layout mode: `"app"` clears `PageHeader` / `FixedToolbar`; `"public"` flows inline under `DocsBreadcrumbs`. */
+  variant?: "app" | "public";
+}
 
 /**
  * Props for `<BaseTableSkeleton />`.
@@ -720,6 +814,20 @@ export interface IOpenBaseController {
 
   exportCsv: (input?: Omit<ExportBaseCsvInput, "pageId">) => Promise<void>;
   broadcastPresence: (rowId: string | null, propertyId: string | null) => void;
+
+  /**
+   * Lazily creates or retrieves the alive linked rich-text Docmost child page
+   * (`cells["__pageId"]`) for `rowId` when `editable === true`.
+   */
+  ensureRowBodyPage?: (rowId: string) => Promise<IBaseRowEnsurePageResponse>;
+
+  /**
+   * Fetches read-only ProseMirror content & metadata for `rowId`'s linked child
+   * page without performing any database writes (`OpenBaseRowsReadAuthGuard`).
+   */
+  getRowBodyPageContent?: (
+    rowId: string,
+  ) => Promise<IBaseRowPageContentResponse>;
 }
 
 export type UseOpenBaseControllerHook = (
@@ -770,6 +878,8 @@ const fallbackNoopControllerHook: UseOpenBaseControllerHook = () => ({
   deleteView: unconfiguredRejection,
   exportCsv: async () => undefined,
   broadcastPresence: () => undefined,
+  ensureRowBodyPage: unconfiguredRejection,
+  getRowBodyPageContent: async () => ({ page: null }),
 });
 
 let registeredOpenBaseControllerHook: UseOpenBaseControllerHook =
