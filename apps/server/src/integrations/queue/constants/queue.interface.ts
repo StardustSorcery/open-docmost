@@ -114,6 +114,18 @@ export interface IApprovalRejectedNotificationJob {
   comment?: string;
 }
 
+export interface IVerificationInvalidatedJob {
+  verificationId: string;
+  pageId: string;
+  spaceId: string;
+  workspaceId: string;
+  actorId: string | null;
+  verificationType: string;
+  previousStatus: string;
+  newStatus: string;
+  source: 'content' | 'title';
+}
+
 export interface IBaseTypeConversionJob {
   pageId: string;
   propertyId: string;
@@ -141,6 +153,13 @@ export interface IBaseCellGcJob {
   workspaceId: string;
 }
 
+export interface IBaseDefaultBackfillJob {
+  pageId: string;
+  propertyId: string;
+  workspaceId: string;
+  actorId?: string;
+}
+
 export interface IBaseFormulaRecomputeJob {
   pageId: string;
   workspaceId: string;
@@ -149,11 +168,19 @@ export interface IBaseFormulaRecomputeJob {
     | 'formula_created'
     | 'formula_edited'
     | 'dep_type_changed'
+    | 'dep_backfilled'
     | 'dep_deleted'
+    | 'refresh'
     | 'bulk_import'
+    | 'links_edited'
     | 'manual';
   actorId?: string | null;
   // When set, scope recompute to these row IDs instead of the whole base.
   // Used by the bulk-write path (> FORMULA_INLINE_ROW_THRESHOLD).
   rowIds?: string[];
+  refresh?: { day: string; at: string }; // set only for reason 'refresh'
+}
+
+export interface IBaseCsvImportJob {
+  fileTaskId: string;
 }

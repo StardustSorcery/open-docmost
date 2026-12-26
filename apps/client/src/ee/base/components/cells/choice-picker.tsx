@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { TextInput } from "@mantine/core";
-import { IconX } from "@tabler/icons-react";
+import { IconCheck, IconX } from "@tabler/icons-react";
 import clsx from "clsx";
 import {
   IBaseProperty,
@@ -121,23 +121,28 @@ export function ChoicePicker({
   const { activeIndex, setActiveIndex, handleNavKey, setOptionRef } =
     useListKeyboardNav(navItems.length, [search, showAddOption]);
 
-  const handleAddOption = useCallback(() => {
-    if (!trimmedSearch) return;
+  const handleAddOption = useCallback(async () => {
+    if (!trimmedSearch || updatePropertyMutation.isPending) return;
     const newChoice: Choice = {
       id: generateBaseChoiceId(),
       name: trimmedSearch,
       color: addOptionColor,
     };
     const newChoices = [...choices, newChoice];
-    updatePropertyMutation.mutate({
-      propertyId: property.id,
-      pageId: property.pageId,
-      typeOptions: {
-        ...typeOptions,
-        choices: newChoices,
-        choiceOrder: newChoices.map((c) => c.id),
-      },
-    });
+    // The server rejects a cell that names a choice it hasn't saved yet.
+    try {
+      await updatePropertyMutation.mutateAsync({
+        propertyId: property.id,
+        pageId: property.pageId,
+        typeOptions: {
+          ...typeOptions,
+          choices: newChoices,
+          choiceOrder: newChoices.map((c) => c.id),
+        },
+      });
+    } catch {
+      return; // the mutation shows the error toast
+    }
     onToggle(newChoice);
     setSearch("");
   }, [trimmedSearch, addOptionColor, choices, typeOptions, property, updatePropertyMutation, onToggle]);
@@ -219,6 +224,7 @@ export function ChoicePicker({
                   ref={setOptionRef(idx)}
                   className={clsx(
                     cellClasses.selectOption,
+                    !multiple && cellClasses.choiceOption,
                     isSelected && cellClasses.selectOptionActive,
                     idx === activeIndex && cellClasses.selectOptionKeyboardActive,
                   )}
@@ -231,6 +237,9 @@ export function ChoicePicker({
                   >
                     {choice.name}
                   </span>
+                  {isSelected && (
+                    <IconCheck size={14} aria-hidden className={cellClasses.selectOptionCheck} />
+                  )}
                 </div>
               );
             })}

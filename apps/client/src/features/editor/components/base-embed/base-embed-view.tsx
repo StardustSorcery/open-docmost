@@ -1,4 +1,4 @@
-import { NodeViewWrapper, NodeViewProps } from "@tiptap/react";
+import { NodeViewWrapper, NodeViewProps, useEditorState } from "@tiptap/react";
 import { ActionIcon, Box, Menu, Text } from "@mantine/core";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -13,44 +13,7 @@ import { useClipboard } from "@/hooks/use-clipboard";
 import { getAppUrl } from "@/lib/config.ts";
 import { buildPageUrl } from "@/features/page/page.utils.ts";
 import classes from "./base-embed.module.css";
-
-const SIDE_GUTTER = 8;
-
-// Extend the scroll viewport on both sides (toward AppShell.Main's
-// edges), but offset the grid content with padding-left = extendLeft
-// so the first cell still lines up with page-content on load.
-function applyExtension(wrapper: HTMLDivElement) {
-  const rect = wrapper.getBoundingClientRect();
-  if (rect.width === 0) return;
-
-  const main = wrapper.closest("main") as HTMLElement | null;
-  const mainRect = main?.getBoundingClientRect();
-  const targetLeft = (mainRect?.left ?? 0) + SIDE_GUTTER;
-  const targetRight = mainRect
-    ? mainRect.right - SIDE_GUTTER
-    : window.innerWidth - SIDE_GUTTER;
-
-  const extendLeft = Math.max(0, rect.left - targetLeft);
-  const extendRight = Math.max(0, targetRight - rect.right);
-
-  wrapper.style.setProperty("--embed-extend-l", `${extendLeft}px`);
-  wrapper.style.setProperty("--embed-extend-r", `${extendRight}px`);
-  wrapper.style.setProperty("--embed-grid-pad-left", `${extendLeft}px`);
-  // Symmetric right-side padding so the user can pan past the last
-  // column into empty space.
-  // This gives the table breathing room on the right when scrolled fully right.
-  wrapper.style.setProperty("--embed-grid-pad-right", `${extendRight}px`);
-  // Inline sticky band clears whatever fixed surface sits above the editor —
-  // the page header AND the fixed formatting toolbar. `--editor-pin-offset`
-  // is the same offset the default ProseMirror table header-pin uses
-  // (published by pinOffsetWatcher); fall back to the page-header height.
-  // Standalone leaves --sticky-band-top unset (resolves to the rule default
-  // of 0).
-  wrapper.style.setProperty(
-    "--sticky-band-top",
-    "var(--editor-pin-offset, var(--page-header-height))",
-  );
-}
+import { applyExtension } from "./base-embed.utils";
 
 export function BaseEmbedView({ node, editor, deleteNode }: NodeViewProps) {
   const { t } = useTranslation();
@@ -68,6 +31,11 @@ export function BaseEmbedView({ node, editor, deleteNode }: NodeViewProps) {
   } = useBaseQuery(pendingKey ? "" : (pageId ?? ""));
   const { data: page } = usePageQuery({ pageId: pageId ?? undefined });
   const clipboard = useClipboard({ timeout: 500 });
+
+  const isEditable = useEditorState({
+    editor,
+    selector: ({ editor }) => editor?.isEditable ?? false,
+  });
 
   const handleCopyLink = () => {
     clipboard.copy(
@@ -111,7 +79,7 @@ export function BaseEmbedView({ node, editor, deleteNode }: NodeViewProps) {
   const isCompact = !pendingKey && (!pageId || isError);
 
   // Also on the skeleton, so a placeholder stuck pending can still be removed.
-  const showControls = editor.isEditable;
+  const showControls = isEditable;
 
   let content: React.ReactNode;
   if (pendingKey) {
@@ -146,7 +114,7 @@ export function BaseEmbedView({ node, editor, deleteNode }: NodeViewProps) {
         pageId={pageId}
         embedded
         editable={
-          hasBases && editor.isEditable && (base?.permissions?.canEdit ?? false)
+          hasBases && isEditable && (base?.permissions?.canEdit ?? false)
         }
       />
     );

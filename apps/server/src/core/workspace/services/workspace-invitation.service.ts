@@ -24,7 +24,7 @@ import { GroupUserRepo } from '@docmost/db/repos/group/group-user.repo';
 import InvitationAcceptedEmail from '@docmost/transactional/emails/invitation-accepted-email';
 import { TokenService } from '../../auth/services/token.service';
 import { SessionService } from '../../session/session.service';
-import { nanoIdGen } from '../../../common/helpers';
+import { nanoIdGen, stripLinks } from '../../../common/helpers';
 import { PaginationOptions } from '@docmost/db/pagination/pagination-options';
 import { executeWithCursorPagination } from '@docmost/db/pagination/cursor-pagination';
 import { DomainService } from 'src/integrations/environment/domain.service';
@@ -42,9 +42,14 @@ import {
   IAuditService,
 } from '../../../integrations/audit/audit.service';
 import {
+  getWorkspaceDefaultLocale,
   getWorkspaceDefaultPageEditMode,
   isAdminActingOnOwner,
+  normalizeInvitationMessage,
 } from '../workspace.util';
+import { INVITATION_EXPIRY_DAYS } from '../workspace.constants';
+import { addDays } from 'date-fns';
+import { WorkspaceSeatService } from './workspace-seat.service';
 
 @Injectable()
 export class WorkspaceInvitationService {
@@ -60,12 +65,13 @@ export class WorkspaceInvitationService {
     @InjectQueue(QueueName.BILLING_QUEUE) private billingQueue: Queue,
     private readonly environmentService: EnvironmentService,
     @Inject(AUDIT_SERVICE) private readonly auditService: IAuditService,
+    private readonly workspaceSeatService: WorkspaceSeatService,
   ) {}
 
   async getInvitations(workspaceId: string, pagination: PaginationOptions) {
     let query = this.db
       .selectFrom('workspaceInvitations')
-      .select(['id', 'email', 'role', 'workspaceId', 'createdAt'])
+      .select(['id', 'email', 'role', 'workspaceId', 'createdAt', 'expiresAt'])
       .where('workspaceId', '=', workspaceId);
 
     if (pagination.query) {
@@ -90,7 +96,7 @@ export class WorkspaceInvitationService {
   async getInvitationById(invitationId: string, workspace: Workspace) {
     const invitation = await this.db
       .selectFrom('workspaceInvitations')
-      .select(['id', 'email', 'createdAt'])
+      .select(['id', 'email', 'createdAt', 'expiresAt'])
       .where('id', '=', invitationId)
       .where('workspaceId', '=', workspace.id)
       .executeTakeFirst();
@@ -99,13 +105,17 @@ export class WorkspaceInvitationService {
       throw new NotFoundException('Invitation not found');
     }
 
+    if (invitation.expiresAt < new Date()) {
+      throw new BadRequestException('Invitation has expired');
+    }
+
     return { ...invitation, enforceSso: workspace.enforceSso };
   }
 
   async getInvitationTokenById(invitationId: string, workspaceId: string) {
     const invitation = await this.db
       .selectFrom('workspaceInvitations')
-      .select(['token'])
+      .select(['id', 'email', 'role', 'token', 'expiresAt'])
       .where('id', '=', invitationId)
       .where('workspaceId', '=', workspaceId)
       .executeTakeFirst();
@@ -123,10 +133,13 @@ export class WorkspaceInvitationService {
     authUser: User,
   ): Promise<void> {
     const { emails, role, groupIds } = inviteUserDto;
+    const message = normalizeInvitationMessage(inviteUserDto.message);
 
     if (isAdminActingOnOwner(authUser.role, role)) {
       throw new ForbiddenException();
     }
+
+    await this.workspaceSeatService.assertSeatsAvailable(workspace.id);
 
     let invites: WorkspaceInvitation[] = [];
 
@@ -145,8 +158,8 @@ export class WorkspaceInvitationService {
           existingUserEmails = findExistingUsers.map((user) => user.email);
         }
 
-        // filter out existing users
-        const inviteEmails = emails.filter(
+        // filter out existing users; a repeated email would fail the upsert
+        const inviteEmails = [...new Set(emails)].filter(
           (email) => !existingUserEmails.includes(email),
         );
 
@@ -167,16 +180,32 @@ export class WorkspaceInvitationService {
           workspaceId: workspace.id,
           invitedById: authUser.id,
           groupIds: validGroups?.map((group: Partial<Group>) => group.id),
+          expiresAt: addDays(new Date(), INVITATION_EXPIRY_DAYS),
+          message,
         }));
 
         if (invitesToInsert.length < 1) {
           return;
         }
 
+        // re-inviting an expired invitation renews it; live ones are left alone
         invites = await trx
           .insertInto('workspaceInvitations')
           .values(invitesToInsert)
-          .onConflict((oc) => oc.columns(['email', 'workspaceId']).doNothing())
+          .onConflict((oc) =>
+            oc
+              .columns(['email', 'workspaceId'])
+              .doUpdateSet((eb) => ({
+                role: eb.ref('excluded.role'),
+                token: eb.ref('excluded.token'),
+                groupIds: eb.ref('excluded.groupIds'),
+                invitedById: eb.ref('excluded.invitedById'),
+                expiresAt: eb.ref('excluded.expiresAt'),
+                message: eb.ref('excluded.message'),
+                updatedAt: new Date(),
+              }))
+              .where('workspaceInvitations.expiresAt', '<', new Date()),
+          )
           .returningAll()
           .execute();
       });
@@ -196,6 +225,7 @@ export class WorkspaceInvitationService {
           invitation.token,
           authUser.name,
           workspace.hostname,
+          invitation.message,
         );
       });
 
@@ -209,6 +239,7 @@ export class WorkspaceInvitationService {
             after: {
               email: invitation.email,
               role: invitation.role,
+              ...(invitation.message ? { message: invitation.message } : {}),
             },
           },
           metadata: {
@@ -242,8 +273,13 @@ export class WorkspaceInvitationService {
       throw new BadRequestException('Invalid invitation token');
     }
 
+    if (invitation.expiresAt < new Date()) {
+      throw new BadRequestException('Invitation has expired');
+    }
+
     validateSsoEnforcement(workspace);
     validateAllowedEmail(invitation.email, workspace);
+    await this.workspaceSeatService.assertSeatForNewMember(workspace.id);
 
     let newUser: User;
 
@@ -260,7 +296,10 @@ export class WorkspaceInvitationService {
             workspaceId: workspace.id,
           },
           trx,
-          { pageEditMode: getWorkspaceDefaultPageEditMode(workspace) },
+          {
+            pageEditMode: getWorkspaceDefaultPageEditMode(workspace),
+            locale: getWorkspaceDefaultLocale(workspace),
+          },
         );
 
         // add user to default group
@@ -381,6 +420,8 @@ export class WorkspaceInvitationService {
       throw new BadRequestException('Invitation not found');
     }
 
+    const token = await this.renewInvitation(invitation, workspace.id);
+
     const invitedByUser = await this.userRepo.findById(
       invitation.invitedById,
       workspace.id,
@@ -389,9 +430,10 @@ export class WorkspaceInvitationService {
     await this.sendInvitationMail(
       invitation.id,
       invitation.email,
-      invitation.token,
+      token,
       invitedByUser.name,
       workspace.hostname,
+      invitation.message,
     );
 
     this.auditService.log({
@@ -405,13 +447,38 @@ export class WorkspaceInvitationService {
     });
   }
 
+  private async renewInvitation(
+    invitation: Pick<WorkspaceInvitation, 'id' | 'token' | 'expiresAt'>,
+    workspaceId: string,
+  ): Promise<string> {
+    const expired = invitation.expiresAt < new Date();
+    if (expired) {
+      await this.workspaceSeatService.assertSeatsAvailable(workspaceId);
+    }
+
+    // expired links stay dead; a live invite keeps its token for earlier emails
+    const token = expired ? nanoIdGen(16) : invitation.token;
+
+    await this.db
+      .updateTable('workspaceInvitations')
+      .set({
+        token,
+        expiresAt: addDays(new Date(), INVITATION_EXPIRY_DAYS),
+        updatedAt: new Date(),
+      })
+      .where('id', '=', invitation.id)
+      .execute();
+
+    return token;
+  }
+
   async revokeInvitation(
     invitationId: string,
     workspaceId: string,
   ): Promise<void> {
     const invitation = await this.db
       .selectFrom('workspaceInvitations')
-      .select(['id', 'email', 'role'])
+      .select(['id', 'email', 'role', 'message'])
       .where('id', '=', invitationId)
       .where('workspaceId', '=', workspaceId)
       .executeTakeFirst();
@@ -431,6 +498,7 @@ export class WorkspaceInvitationService {
           before: {
             email: invitation.email,
             role: invitation.role,
+            ...(invitation.message ? { message: invitation.message } : {}),
           },
         },
       });
@@ -441,10 +509,31 @@ export class WorkspaceInvitationService {
     invitationId: string,
     workspace: Workspace,
   ): Promise<string> {
-    const token = await this.getInvitationTokenById(invitationId, workspace.id);
+    const invitation = await this.getInvitationTokenById(
+      invitationId,
+      workspace.id,
+    );
+    let inviteToken = invitation.token;
+
+    // instances without SMTP rely on this link, so it renews an expired invite
+    if (invitation.expiresAt < new Date()) {
+      inviteToken = await this.renewInvitation(invitation, workspace.id);
+
+      this.auditService.log({
+        event: AuditEvent.WORKSPACE_INVITE_RESENT,
+        resourceType: AuditResource.WORKSPACE_INVITATION,
+        resourceId: invitation.id,
+        metadata: {
+          email: invitation.email,
+          role: invitation.role,
+          source: 'copy_link',
+        },
+      });
+    }
+
     return this.buildInviteLink({
       invitationId,
-      inviteToken: token.token,
+      inviteToken,
       hostname: workspace.hostname,
     });
   }
@@ -464,6 +553,7 @@ export class WorkspaceInvitationService {
     inviteToken: string,
     invitedByName: string,
     hostname?: string,
+    message?: string | null,
   ): Promise<void> {
     const inviteLink = await this.buildInviteLink({
       invitationId,
@@ -473,6 +563,9 @@ export class WorkspaceInvitationService {
 
     const emailTemplate = InvitationEmail({
       inviteLink,
+      expiresInDays: INVITATION_EXPIRY_DAYS,
+      invitedByName: stripLinks(invitedByName).replace(/\s+/g, ' ').trim(),
+      message,
     });
 
     await this.mailService.sendToQueue({

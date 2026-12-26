@@ -59,6 +59,7 @@ export function PageShareModal({ readOnly }: PageShareModalProps) {
       <Button
         style={{ border: "none" }}
         size="compact-sm"
+        c="var(--mantine-color-dark-light-color)"
         leftSection={
           isRestricted ? (
             <Indicator color="red" offset={5} withBorder>
@@ -110,7 +111,7 @@ export function PageShareModal({ readOnly }: PageShareModalProps) {
                 </Text>
                 <Text size="sm" c="dimmed" ta="center">
                   {t(
-                    "Control who can view and edit individual pages. Available with an enterprise license.",
+                    "Control who can view and edit individual pages. Available in the Docmost paid editions.",
                   )}
                 </Text>
               </Stack>
