@@ -482,5 +482,46 @@ describe('OpenBaseCellCoercerService', () => {
         { rowId: 'r1', patch: null },
       ]);
     });
+
+    it('preserves cells["__pageId"] and reserved "__*" metadata keys untouched across all column type coercions', () => {
+      const linkedPageId = '01950000-0000-7000-8000-000000000555';
+      const rows = [
+        {
+          id: 'r1',
+          cells: {
+            prpcol001: '1,500',
+            __pageId: linkedPageId,
+            __internalMeta: 'keep-me',
+          },
+        },
+        {
+          id: 'r2',
+          cells: {
+            __pageId: linkedPageId,
+          },
+        },
+      ];
+
+      const toNumber = service.coerceColumnCells({
+        previousProperty: propMeta('text'),
+        nextType: 'number',
+        nextTypeOptions: null,
+        rows,
+      });
+      expect(toNumber.rowPatches).toEqual([{ rowId: 'r1', patch: 1500 }]);
+      expect(rows[0].cells.__pageId).toBe(linkedPageId);
+      expect(rows[0].cells.__internalMeta).toBe('keep-me');
+      expect(rows[1].cells.__pageId).toBe(linkedPageId);
+
+      const toFormula = service.coerceColumnCells({
+        previousProperty: propMeta('text'),
+        nextType: 'formula',
+        nextTypeOptions: { expression: '1 + 1' },
+        rows,
+      });
+      expect(toFormula.rowPatches).toEqual([{ rowId: 'r1', patch: null }]);
+      expect(rows[0].cells.__pageId).toBe(linkedPageId);
+      expect(rows[1].cells.__pageId).toBe(linkedPageId);
+    });
   });
 });

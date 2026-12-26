@@ -19,13 +19,19 @@ import { OAuthScope } from '../../../common/decorators/oauth-scope.decorator';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { extractBearerTokenFromHeader } from '../../../common/helpers';
 import {
+  IBaseRowByBodyPageResponse,
+  IBaseRowEnsurePageResponse,
   IBaseRowMutationResponse,
+  IBaseRowPageContentResponse,
   IBaseRowsDeleteResponse,
   IBaseRowsQueryResponse,
 } from '../../open-base.interfaces';
 import {
   CreateBaseRowDto,
   DeleteBaseRowsDto,
+  EnsureBaseRowPageDto,
+  GetBaseRowByBodyPageDto,
+  GetBaseRowPageContentDto,
   MoveBaseRowDto,
   QueryBaseRowsDto,
   UpdateBaseRowCellsDto,
@@ -161,5 +167,41 @@ export class OpenBaseRowsController {
     @AuthUser() user: User,
   ): Promise<IBaseRowsDeleteResponse> {
     return this.rowsService.deleteRows(dto, workspace, user);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @OAuthScope('write')
+  @HttpCode(HttpStatus.OK)
+  @Post('ensure-page')
+  async ensureRowPage(
+    @Body() dto: EnsureBaseRowPageDto,
+    @AuthWorkspace() workspace: Workspace,
+    @AuthUser() user: User,
+  ): Promise<IBaseRowEnsurePageResponse> {
+    return this.rowsService.ensureRowPage(dto, workspace, user);
+  }
+
+  @UseGuards(OpenBaseRowsReadAuthGuard)
+  @OAuthScope('read')
+  @HttpCode(HttpStatus.OK)
+  @Post('page-content')
+  async getRowPageContent(
+    @Body() dto: GetBaseRowPageContentDto,
+    @AuthWorkspace() workspace: Workspace,
+    @OptionalAuthUser() user: User | null,
+  ): Promise<IBaseRowPageContentResponse> {
+    return this.rowsService.getRowPageContent(dto, workspace, user);
+  }
+
+  @UseGuards(OpenBaseRowsReadAuthGuard)
+  @OAuthScope('read')
+  @HttpCode(HttpStatus.OK)
+  @Post('by-body-page')
+  async findRowByBodyPage(
+    @Body() dto: GetBaseRowByBodyPageDto,
+    @AuthWorkspace() workspace: Workspace,
+    @OptionalAuthUser() user: User | null,
+  ): Promise<IBaseRowByBodyPageResponse> {
+    return this.rowsService.findRowByBodyPage(dto, workspace, user);
   }
 }

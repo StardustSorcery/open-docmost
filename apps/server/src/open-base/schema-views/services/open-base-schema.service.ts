@@ -548,6 +548,19 @@ export class OpenBaseSchemaService {
       throw new BadRequestException('Page is already a base');
     }
 
+    if (page.parentPageId) {
+      const isRowBodyPage = await this.repo.isPageLinkedAsBaseRowBody(
+        page.id,
+        page.parentPageId,
+        workspace.id,
+      );
+      if (isRowBodyPage) {
+        throw new BadRequestException(
+          'Cannot convert a base row body page into a base',
+        );
+      }
+    }
+
     if (
       (typeof page.textContent === 'string' &&
         page.textContent.trim().length > 0) ||
