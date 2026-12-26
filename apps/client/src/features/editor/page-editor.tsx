@@ -92,6 +92,7 @@ import {
   getCollabSocket,
   releaseCollabSocket,
 } from "@/features/editor/collab-socket";
+import { useSeedCollabProviderState } from "@/features/editor/hooks/use-seed-collab-provider";
 
 interface PageEditorProps {
   pageId: string;
@@ -222,7 +223,9 @@ function CollabPageEditor({
   const [showReadOnlyCommentPopup] = useAtom(showReadOnlyCommentPopupAtom);
   const [lightboxRequest, setLightboxRequest] = useAtom(lightboxRequestAtom);
   const [isLocalSynced, setIsLocalSynced] = useState(false);
-  const [isRemoteSynced, setIsRemoteSynced] = useState(false);
+  const [isRemoteSynced, setIsRemoteSynced] = useState(() =>
+    Boolean(provider.isSynced),
+  );
   const [yjsConnectionStatus, setYjsConnectionStatus] = useAtom(
     yjsConnectionStatusAtom,
   );
@@ -241,18 +244,31 @@ function CollabPageEditor({
   const { handleScrollTo } = useEditorScroll({ canScroll });
 
   useEffect(() => {
+    let cancelled = false;
     const local = new IndexeddbPersistence(
       provider.configuration.name,
       provider.document,
     );
-    local.on("synced", () => setIsLocalSynced(true));
+    const handleLocalSynced = () => {
+      if (cancelled) return;
+      setIsLocalSynced(true);
+    };
+    local.on("synced", handleLocalSynced);
+    if ((local as { synced?: boolean }).synced) {
+      void Promise.resolve().then(handleLocalSynced);
+    }
     return () => {
+      cancelled = true;
       local.destroy();
     };
   }, [provider]);
 
   useHocuspocusEvent("synced", ({ state }) => setIsRemoteSynced(state));
   useHocuspocusEvent("status", ({ status }) => setYjsConnectionStatus(status));
+  useSeedCollabProviderState(provider, {
+    onStatus: (status) => setYjsConnectionStatus(status),
+    onSynced: (state) => setIsRemoteSynced(state),
+  });
 
   // Only connect/disconnect on tab/idle, not destroy
   useEffect(() => {

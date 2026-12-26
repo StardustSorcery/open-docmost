@@ -42,6 +42,7 @@ import {
   getCollabSocket,
   releaseCollabSocket,
 } from "@/features/editor/collab-socket";
+import { useSeedCollabProviderState } from "@/features/editor/hooks/use-seed-collab-provider";
 import {
   currentPageEditModeAtom,
   lightboxRequestAtom,
@@ -451,22 +452,37 @@ function ScopedCollabBodyEditor({
   const [lightboxRequest, setLightboxRequest] = useAtom(lightboxRequestAtom);
   const [isLocalSynced, setIsLocalSynced] = useState(false);
   const [hasLocalSyncedOnce, setHasLocalSyncedOnce] = useState(false);
-  const [isRemoteSynced, setIsRemoteSynced] = useState(false);
-  const [hasRemoteSyncedOnce, setHasRemoteSyncedOnce] = useState(false);
-  const [hasConnectedOnce, setHasConnectedOnce] = useState(false);
+  const [isRemoteSynced, setIsRemoteSynced] = useState(() =>
+    Boolean(provider.isSynced),
+  );
+  const [hasRemoteSyncedOnce, setHasRemoteSyncedOnce] = useState(() =>
+    Boolean(provider.isSynced),
+  );
+  const [hasConnectedOnce, setHasConnectedOnce] = useState(
+    () =>
+      provider.configuration.websocketProvider?.status ===
+      WebSocketStatus.Connected,
+  );
   const [, setYjsConnectionStatus] = useAtom(yjsConnectionStatusAtom);
   const [, setYjsSynced] = useAtom(yjsSyncedAtom);
 
   useEffect(() => {
+    let cancelled = false;
     const local = new IndexeddbPersistence(
       provider.configuration.name,
       provider.document,
     );
-    local.on("synced", () => {
+    const handleLocalSynced = () => {
+      if (cancelled) return;
       setIsLocalSynced(true);
       setHasLocalSyncedOnce(true);
-    });
+    };
+    local.on("synced", handleLocalSynced);
+    if ((local as { synced?: boolean }).synced) {
+      void Promise.resolve().then(handleLocalSynced);
+    }
     return () => {
+      cancelled = true;
       void local.destroy();
     };
   }, [provider]);
@@ -482,6 +498,20 @@ function ScopedCollabBodyEditor({
     if (status === WebSocketStatus.Connected) {
       setHasConnectedOnce(true);
     }
+  });
+  useSeedCollabProviderState(provider, {
+    onStatus: (status) => {
+      setYjsConnectionStatus(status);
+      if (status === WebSocketStatus.Connected) {
+        setHasConnectedOnce(true);
+      }
+    },
+    onSynced: (state) => {
+      setIsRemoteSynced(state);
+      if (state) {
+        setHasRemoteSyncedOnce(true);
+      }
+    },
   });
 
   const activeUser = currentUser?.user ?? null;

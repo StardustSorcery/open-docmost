@@ -30,6 +30,11 @@ const collabMocks = vi.hoisted(() => ({
   refetch: vi.fn(),
   acquireCollabSocket: vi.fn(),
   releaseCollabSocket: vi.fn(),
+  socketStatus: "connected" as string,
+  emitStatusEvent: true,
+  emitSyncedEvent: true,
+  providerIsSynced: false,
+  localAlreadySynced: false,
   getCollabSocket: vi.fn(() => ({ status: "connected" })),
   lastRoomName: null as string | null,
   latestOnUpdate: null as ((args: { editor: any }) => void) | null,
@@ -64,8 +69,11 @@ vi.mock("@/features/editor/collab-socket", () => ({
 
 vi.mock("y-indexeddb", () => ({
   IndexeddbPersistence: class MockIndexedDb {
+    synced = collabMocks.localAlreadySynced;
     on(event: string, cb: () => void) {
-      if (event === "synced") cb();
+      if (event === "synced" && !collabMocks.localAlreadySynced) {
+        cb();
+      }
     }
     destroy() {}
   },
@@ -88,16 +96,25 @@ vi.mock("@hocuspocus/provider-react", () => ({
     return <div data-testid="hocuspocus-room">{children}</div>;
   },
   useHocuspocusProvider: () => ({
+    isSynced: collabMocks.providerIsSynced,
     configuration: {
       name: collabMocks.lastRoomName ?? "page.body-1",
-      websocketProvider: { connect: vi.fn(), disconnect: vi.fn() },
+      websocketProvider: {
+        status: collabMocks.socketStatus,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      },
     },
     document: {},
   }),
   useHocuspocusEvent: (event: string, cb: (payload: any) => void) => {
     React.useEffect(() => {
-      if (event === "synced") cb({ state: true });
-      if (event === "status") cb({ status: "connected" });
+      if (event === "synced" && collabMocks.emitSyncedEvent) {
+        cb({ state: true });
+      }
+      if (event === "status" && collabMocks.emitStatusEvent) {
+        cb({ status: collabMocks.socketStatus });
+      }
     }, [event]);
   },
 }));
@@ -163,6 +180,8 @@ vi.mock("@tiptap/react", () => ({
     <div
       data-testid="collab-editor-content"
       aria-label="Page content"
+      contentEditable={Boolean(editor?.isEditable)}
+      suppressContentEditableWarning
       data-page-id={String(editor?.storage?.pageId ?? "")}
     >
       Collaborative TipTap Content
@@ -265,6 +284,11 @@ describe("BaseRowBodyEditor", () => {
   beforeEach(() => {
     installDomMocks();
     collabMocks.token = "mock-collab-jwt-token";
+    collabMocks.socketStatus = "connected";
+    collabMocks.emitStatusEvent = true;
+    collabMocks.emitSyncedEvent = true;
+    collabMocks.providerIsSynced = false;
+    collabMocks.localAlreadySynced = false;
     collabMocks.acquireCollabSocket.mockClear();
     collabMocks.releaseCollabSocket.mockClear();
     collabMocks.lastRoomName = null;
@@ -446,5 +470,54 @@ describe("BaseRowBodyEditor", () => {
     );
     expect(outerStore.get(readOnlyEditorAtom)).toBe(hostReadOnly);
     expect(collabMocks.acquireCollabSocket).not.toHaveBeenCalled();
+  });
+
+  it("exits StaticBodyEditor and mounts editable contenteditable='true' editor when shared collab-socket is already Connected without emitting a new 'status' event", async () => {
+    // Simulate Inline /base host page (or sequential drawer open within 5s RELEASE_GRACE_MS):
+    // shared HocuspocusProviderWebsocket is ALREADY at status='connected' so zero 'status' events fire!
+    collabMocks.socketStatus = "connected";
+    collabMocks.emitStatusEvent = false;
+    collabMocks.emitSyncedEvent = false;
+    collabMocks.providerIsSynced = true;
+    collabMocks.localAlreadySynced = true;
+
+    const queryClient = new QueryClient();
+    const outerStore = createStore();
+    outerStore.set(currentUserAtom, {
+      user: {
+        id: "user-1",
+        name: "Alice Rivera",
+        email: "alice@example.com",
+        avatarUrl: "",
+        settings: { preferences: {} },
+      } as any,
+      workspace: {
+        id: "ws-1",
+        name: "Acme",
+        settings: {},
+      } as any,
+    });
+
+    render(
+      <MantineProvider>
+        <QueryClientProvider client={queryClient}>
+          <JotaiProvider store={outerStore}>
+            <MemoryRouter initialEntries={["/s/eng/p/host-doc-hostslug12"]}>
+              <BaseRowBodyEditor
+                editable
+                bodyPage={sampleBodyPage}
+                basePageId="page-base-1"
+                rowId="row-1"
+              />
+            </MemoryRouter>
+          </JotaiProvider>
+        </QueryClientProvider>
+      </MantineProvider>,
+    );
+
+    const editableSurface = await screen.findByTestId("collab-editor-content");
+    expect(editableSurface).toBeTruthy();
+    expect(editableSurface.getAttribute("contenteditable")).toBe("true");
+    expect(screen.queryByTestId("readonly-editor-body")).toBeNull();
   });
 });
