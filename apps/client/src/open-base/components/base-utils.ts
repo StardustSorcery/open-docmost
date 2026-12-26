@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   IconAlignLeft,
   IconArrowsLeftRight,
@@ -338,6 +338,24 @@ export function isEditablePropertyType(
   type: BasePropertyType,
 ): type is BaseEditablePropertyType {
   return !PROPERTY_TYPE_META[type]?.isComputed;
+}
+
+/**
+ * Returns `true` while an Input Method Editor (IME) composition is active,
+ * including Safari's post-`compositionend` confirming `Enter` keystroke where
+ * `isComposing` has already reset to `false` but `keyCode` is `229`
+ * (`VK_PROCESSKEY`, WebKit bug 165004).
+ */
+export function isImeComposing(
+  event: ReactKeyboardEvent<HTMLElement> | KeyboardEvent,
+): boolean {
+  const native = "nativeEvent" in event ? event.nativeEvent : event;
+  return Boolean(
+    native.isComposing ||
+    ("isComposing" in event && event.isComposing) ||
+    native.keyCode === 229 ||
+    event.keyCode === 229,
+  );
 }
 
 /**

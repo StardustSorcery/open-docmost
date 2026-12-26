@@ -18,7 +18,11 @@ import type {
   IBaseRow,
   StatusPropertyOptions,
 } from "../../types/open-base.types";
-import { getOptionBadgeProps, getPropertyChoiceOptions } from "../base-utils";
+import {
+  getOptionBadgeProps,
+  getPropertyChoiceOptions,
+  isImeComposing,
+} from "../base-utils";
 import classes from "../table/base-table.module.css";
 
 export interface ChoiceCellProps {
@@ -210,6 +214,7 @@ export function ChoiceCell({
             onKeyDown={(e) => {
               if (e.key === "Enter" && trimmedQuery && !exactMatchExists) {
                 e.preventDefault();
+                if (isImeComposing(e)) return;
                 void handleCreateOption();
               }
             }}

@@ -42,7 +42,7 @@ import type {
   IBaseRowPageContentResponse,
   IBaseUserSummary,
 } from "../../types/open-base.types";
-import { getRowTitle, PROPERTY_TYPE_META } from "../base-utils";
+import { getRowTitle, isImeComposing, PROPERTY_TYPE_META } from "../base-utils";
 import { BaseCellRenderer } from "../cells/base-cell-renderer";
 import viewClasses from "../base-view.module.css";
 
@@ -405,6 +405,7 @@ export function BaseRowDetailDrawer({
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
+                    if (isImeComposing(e)) return;
                     commitTitle();
                   }
                 }}

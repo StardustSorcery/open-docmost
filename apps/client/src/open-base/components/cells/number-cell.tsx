@@ -6,7 +6,7 @@ import type {
   IBaseRow,
   NumberPropertyOptions,
 } from "../../types/open-base.types";
-import { formatBaseNumber } from "../base-utils";
+import { formatBaseNumber, isImeComposing } from "../base-utils";
 import classes from "../table/base-table.module.css";
 
 export interface NumberCellProps {
@@ -91,10 +91,12 @@ export function NumberCell({
           onBlur={commitEdit}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
+              if (isImeComposing(e)) return;
               e.preventDefault();
               cancelEdit();
             } else if (e.key === "Enter") {
               e.preventDefault();
+              if (isImeComposing(e)) return;
               commitEdit();
             }
           }}

@@ -36,6 +36,7 @@ import type {
 import {
   BOARD_GROUPABLE_PROPERTY_TYPES,
   GROUPABLE_PROPERTY_TYPES,
+  isImeComposing,
 } from "../base-utils";
 import { BaseColumnVisibilityMenu } from "./base-column-visibility-menu";
 import { BaseFilterBuilder } from "./base-filter-builder";
@@ -198,6 +199,7 @@ export function BaseToolbar({
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
+                        if (isImeComposing(e)) return;
                         commitViewRename();
                       }
                     }}
