@@ -73,22 +73,28 @@
   );
 }
 
-.table {
+.tableRegion.tableRegion.tableRegion .table.table {
   border-collapse: separate;
   border-spacing: 0;
+  table-layout: auto;
+  margin: 0;
   width: max-content;
   min-width: 100%;
   font-size: 13px;
+  line-height: 1.4;
   color: var(--grid-text);
 }
 
-.thead th {
+.tableRegion.tableRegion.tableRegion .table.table .thead th {
   position: sticky;
-  top: var(--sticky-band-top, 0px);
+  top: 0;
   z-index: 4;
   background-color: var(--grid-header-bg);
+  border-top: 0;
+  border-left: 0;
   border-bottom: 1px solid var(--grid-border);
   border-right: 1px solid var(--grid-border-subtle);
+  border-radius: 0;
   padding: 0;
   text-align: left;
   font-weight: 500;
@@ -96,18 +102,22 @@
   vertical-align: middle;
 }
 
-.gutterHeader,
-.gutterCell {
+.tableRegion.tableRegion.tableRegion .table.table th.gutterHeader,
+.tableRegion.tableRegion.tableRegion .table.table td.gutterCell {
   width: 68px;
   min-width: 68px;
   max-width: 68px;
   text-align: center;
 }
 
-.gutterCell {
+.tableRegion.tableRegion.tableRegion .table.table td.gutterCell {
+  position: relative;
   background-color: var(--grid-row-bg);
+  border-top: 0;
+  border-left: 0;
   border-bottom: 1px solid var(--grid-border-subtle);
   border-right: 1px solid var(--grid-border-subtle);
+  border-radius: 0;
   padding: 2px 6px;
   vertical-align: middle;
 }
@@ -177,26 +187,34 @@
   background-color: var(--mantine-color-blue-6);
 }
 
-.addPropertyHeader {
+.tableRegion.tableRegion.tableRegion .table.table th.addPropertyHeader {
   width: 44px;
   min-width: 44px;
 }
 
-.tr:hover td {
+.tableRegion.tableRegion.tableRegion .table.table .tr:hover td {
   background-color: var(--grid-row-hover);
 }
 
-.tr[data-selected="true"] td {
+.tableRegion.tableRegion.tableRegion .table.table .tr[data-selected="true"] td {
   background-color: var(--grid-row-selected);
 }
 
-.td {
+.tableRegion.tableRegion.tableRegion .table.table td.td {
   position: relative;
   background-color: var(--grid-row-bg);
+  border-top: 0;
+  border-left: 0;
   border-bottom: 1px solid var(--grid-border-subtle);
   border-right: 1px solid var(--grid-border-subtle);
+  border-radius: 0;
   padding: 0;
   vertical-align: top;
+}
+
+.tableRegion.tableRegion.tableRegion .table.table td p + p,
+.tableRegion.tableRegion.tableRegion .table.table th p + p {
+  margin-top: 0;
 }
 
 .td[data-has-presence="true"] {
@@ -301,10 +319,16 @@
   outline-offset: 1px;
 }
 
-.groupHeaderCell {
+.tableRegion.tableRegion.tableRegion .table.table td.groupHeaderCell {
+  position: relative;
   background-color: var(--grid-header-bg);
+  border-top: 0;
+  border-left: 0;
+  border-right: 0;
   border-bottom: 1px solid var(--grid-border);
+  border-radius: 0;
   padding: 6px 10px;
+  vertical-align: middle;
 }
 
 .groupHeaderInner {
@@ -313,9 +337,16 @@
   gap: 8px;
 }
 
-.footerRowCell {
-  padding: 4px 10px;
+.tableRegion.tableRegion.tableRegion .table.table td.footerRowCell {
+  position: relative;
+  background-color: transparent;
+  border-top: 0;
+  border-left: 0;
+  border-right: 0;
   border-bottom: 1px solid var(--grid-border-subtle);
+  border-radius: 0;
+  padding: 4px 10px;
+  vertical-align: middle;
 }
 
 .newRowButton {

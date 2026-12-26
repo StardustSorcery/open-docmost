@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import postcss from "postcss";
 import React from "react";
 import {
   cleanup,
@@ -784,5 +787,131 @@ describe("BaseView", () => {
         }),
       );
     });
+  });
+
+  it("outranks .ProseMirror table specificity and pins sticky <thead> to top: 0 inside embedded BaseView", () => {
+    const rawBaseTableCss = readFileSync(
+      resolve(__dirname, "./table/base-table.module.css"),
+      "utf8",
+    );
+    const root = postcss.parse(rawBaseTableCss);
+
+    // Compute W3C selector specificity tuple [ids, classesAttrsPseudos, elements]
+    const specificityOf = (selector: string): [number, number, number] => {
+      const cleaned = selector
+        .replace(/:not\(([^)]*)\)/g, " $1 ")
+        .replace(/::[a-zA-Z-]+/g, " elem ");
+      const ids = (cleaned.match(/#[a-zA-Z0-9_-]+/g) ?? []).length;
+      const classes = (cleaned.match(/\.[a-zA-Z0-9_-]+/g) ?? []).length;
+      const attrs = (cleaned.match(/\[[^\]]+\]/g) ?? []).length;
+      const pseudos = (cleaned.match(/:[a-zA-Z-]+/g) ?? []).length;
+      const withoutTokens = cleaned
+        .replace(/#[a-zA-Z0-9_-]+/g, " ")
+        .replace(/\.[a-zA-Z0-9_-]+/g, " ")
+        .replace(/\[[^\]]+\]/g, " ")
+        .replace(/:[a-zA-Z-]+/g, " ")
+        .replace(/[>+~]/g, " ");
+      const elements = withoutTokens
+        .trim()
+        .split(/\s+/)
+        .filter((tok) => tok.length > 0 && tok !== "*").length;
+      return [ids, classes + attrs + pseudos, elements];
+    };
+
+    const compareSpec = (
+      a: [number, number, number],
+      b: [number, number, number],
+    ) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+
+    const rulesBySelector = new Map<string, Record<string, string>>();
+    root.walkRules((rule) => {
+      const decls: Record<string, string> = {};
+      rule.walkDecls((d) => {
+        decls[d.prop] = d.value;
+      });
+      for (const sel of rule.selectors) {
+        rulesBySelector.set(sel.trim(), {
+          ...(rulesBySelector.get(sel.trim()) ?? {}),
+          ...decls,
+        });
+      }
+    });
+
+    // Competing host selectors from editor/styles/table.css (0,1,2) and docs.module.css (0,3,3)
+    const proseMirrorTableSpec = specificityOf(".ProseMirror table");
+    const proseMirrorCellSpec = specificityOf(".ProseMirror table th");
+    const docsCornerCellSpec = specificityOf(
+      ".root.root .ProseMirror table tr:first-child th:first-child",
+    );
+
+    const tableSelector = ".tableRegion.tableRegion.tableRegion .table.table";
+    const thSelector =
+      ".tableRegion.tableRegion.tableRegion .table.table .thead th";
+    const tdSelector =
+      ".tableRegion.tableRegion.tableRegion .table.table td.td";
+    const gutterTdSelector =
+      ".tableRegion.tableRegion.tableRegion .table.table td.gutterCell";
+    const groupTdSelector =
+      ".tableRegion.tableRegion.tableRegion .table.table td.groupHeaderCell";
+    const footerTdSelector =
+      ".tableRegion.tableRegion.tableRegion .table.table td.footerRowCell";
+
+    // 1. Every Open Base table/cell selector strictly outranks .ProseMirror table & docs.module.css
+    expect(
+      compareSpec(specificityOf(tableSelector), proseMirrorTableSpec),
+    ).toBeGreaterThan(0);
+    for (const cellSel of [
+      thSelector,
+      tdSelector,
+      gutterTdSelector,
+      groupTdSelector,
+      footerTdSelector,
+    ]) {
+      expect(
+        compareSpec(specificityOf(cellSel), proseMirrorCellSpec),
+      ).toBeGreaterThan(0);
+      expect(
+        compareSpec(specificityOf(cellSel), docsCornerCellSpec),
+      ).toBeGreaterThan(0);
+    }
+
+    // 2. Table resets border-collapse, table-layout, and width against .ProseMirror table
+    const tableDecls = rulesBySelector.get(tableSelector)!;
+    expect(tableDecls).toBeDefined();
+    expect(tableDecls["border-collapse"]).toBe("separate");
+    expect(tableDecls["table-layout"]).toBe("auto");
+    expect(tableDecls["width"]).toBe("max-content");
+
+    // 3. Sticky <thead> <th> pins to top: 0 (inside .tableRegion scrollport) and clears #ced4da borders
+    const thDecls = rulesBySelector.get(thSelector)!;
+    expect(thDecls).toBeDefined();
+    expect(thDecls["position"]).toBe("sticky");
+    expect(thDecls["top"]).toBe("0");
+    expect(thDecls["border-top"]).toBe("0");
+    expect(thDecls["border-left"]).toBe("0");
+    expect(thDecls["padding"]).toBe("0");
+    expect(thDecls["font-weight"]).toBe("500");
+    expect(thDecls["vertical-align"]).toBe("middle");
+
+    // 4. Body, gutter, group, and footer cells explicitly clear #ced4da top/left borders (dark-mode safe)
+    const tdDecls = rulesBySelector.get(tdSelector)!;
+    expect(tdDecls["border-top"]).toBe("0");
+    expect(tdDecls["border-left"]).toBe("0");
+    expect(tdDecls["padding"]).toBe("0");
+    expect(tdDecls["border-bottom"]).toContain("var(--grid-border-subtle)");
+
+    const gutterDecls = rulesBySelector.get(gutterTdSelector)!;
+    expect(gutterDecls["border-top"]).toBe("0");
+    expect(gutterDecls["border-left"]).toBe("0");
+
+    const groupDecls = rulesBySelector.get(groupTdSelector)!;
+    expect(groupDecls["border-top"]).toBe("0");
+    expect(groupDecls["border-left"]).toBe("0");
+    expect(groupDecls["border-right"]).toBe("0");
+
+    const footerDecls = rulesBySelector.get(footerTdSelector)!;
+    expect(footerDecls["border-top"]).toBe("0");
+    expect(footerDecls["border-left"]).toBe("0");
+    expect(footerDecls["border-right"]).toBe("0");
   });
 });
