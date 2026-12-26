@@ -13,7 +13,11 @@ import type {
   IBaseRow,
   TextPropertyOptions,
 } from "../../types/open-base.types";
-import { isSafeExternalUrl, toSafeMailtoHref } from "../base-utils";
+import {
+  isImeComposing,
+  isSafeExternalUrl,
+  toSafeMailtoHref,
+} from "../base-utils";
 import classes from "../table/base-table.module.css";
 
 export interface TextCellProps {
@@ -99,10 +103,12 @@ export function TextCell({
             onBlur={commitEdit}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
+                if (isImeComposing(e)) return;
                 e.preventDefault();
                 cancelEdit();
               } else if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
+                if (isImeComposing(e)) return;
                 commitEdit();
               }
             }}
@@ -118,10 +124,12 @@ export function TextCell({
             onBlur={commitEdit}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
+                if (isImeComposing(e)) return;
                 e.preventDefault();
                 cancelEdit();
               } else if (e.key === "Enter") {
                 e.preventDefault();
+                if (isImeComposing(e)) return;
                 commitEdit();
               }
             }}

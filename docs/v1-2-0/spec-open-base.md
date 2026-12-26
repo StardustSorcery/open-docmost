@@ -580,6 +580,9 @@ All endpoints use `@Post(...)` and `@HttpCode(HttpStatus.OK)` (`200`).
    - Never use `dangerouslySetInnerHTML` for cell values, property names, option labels, or formula errors.
    - `url` cells validate protocol (`/^https?:\/\//i` or `/^mailto:/i`) before rendering clickable `<a target="_blank" rel="noopener noreferrer">`; unsafe schemes render strictly as inert plain text.
    - Read-only mode (`editable = false` for Space `READER` role, locked pages, `/share/...`, `/docs/...`): disables all cell editing, column creation/rename/delete, row creation/deletion, drag handles, and view persistence mutations while allowing local search/inspection and CSV export.
+4. **IME-Safe Inline Keyboard Handling**:
+   - All custom `onKeyDown` handlers acting on `Enter` or `Escape` across inline cell editors (`TextCell` `<input>` / `<textarea>`, `NumberCell`, `ChoiceCell` option search/create, `DateCell`), `BaseRowDetailDrawer` record title, `BaseColumnHeader` / `BaseAddPropertyHeader` property & option inputs, and `BaseToolbar` view rename guard active Input Method Editor (IME) composition via `isImeComposing(event)` (`nativeEvent.isComposing || keyCode === 229`, covering Safari WebKit bug 165004 where `compositionend` precedes the confirming `Enter` `keydown`).
+   - Confirming IME conversion with `Enter` (or dismissing IME candidate popups with `Escape`) preserves focus and keeps the inline editor or popover active without premature commit, newline insertion, or cancellation.
 
 ### 7.4 Per-Row Rich-Text UX, Scoped Jotai Atom Isolation & Localization (`row-frontend`)
 

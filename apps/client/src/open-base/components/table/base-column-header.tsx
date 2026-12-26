@@ -51,6 +51,7 @@ import {
   getDefaultTypeOptionsForType,
   getOptionStatusGroupKey,
   getPropertyChoiceOptions,
+  isImeComposing,
   OPTION_COLOR_LABELS,
   pickNextOptionColor,
   PROPERTY_TYPE_META,
@@ -358,6 +359,7 @@ export function BaseColumnHeader({
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
+                      if (isImeComposing(e)) return;
                       commitName();
                     }
                   }}
@@ -628,6 +630,7 @@ export function BaseColumnHeader({
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
                             e.preventDefault();
+                            if (isImeComposing(e)) return;
                             handleAddOption();
                           }
                         }}
@@ -1044,6 +1047,7 @@ export function BaseAddPropertyHeader({
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
+                    if (isImeComposing(e)) return;
                     handleSelectType("text");
                   }
                 }}
