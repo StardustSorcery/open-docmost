@@ -1,0 +1,788 @@
+import React from "react";
+import {
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BaseView } from "./base-view";
+import { BaseTableSkeleton } from "./base-table-skeleton";
+import {
+  createMockController,
+  createSampleBaseInfo,
+  createSampleViews,
+  installDomMocks,
+  renderWithBaseProviders,
+} from "./test-utils";
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (key: string, opts?: Record<string, unknown>) => {
+      if (!opts) return key;
+      return Object.entries(opts).reduce(
+        (acc, [k, v]) =>
+          acc.replace(new RegExp(`{{\\s*${k}\\s*}}`, "g"), String(v)),
+        key,
+      );
+    },
+  }),
+}));
+
+describe("BaseTableSkeleton", () => {
+  beforeEach(installDomMocks);
+  afterEach(cleanup);
+
+  it("renders accessible skeleton matching requested rows and columns", () => {
+    renderWithBaseProviders(<BaseTableSkeleton rows={2} columns={4} />);
+
+    const skeleton = screen.getByRole("status", { name: "Loading base" });
+    expect(skeleton.getAttribute("aria-busy")).toBe("true");
+    expect(
+      skeleton.querySelectorAll("[data-testid='skeleton-header-cell']").length,
+    ).toBe(4);
+    expect(
+      skeleton.querySelectorAll("[data-testid='skeleton-body-row']").length,
+    ).toBe(2);
+  });
+});
+
+describe("BaseView", () => {
+  beforeEach(installDomMocks);
+  afterEach(cleanup);
+
+  it("renders loading skeleton while base info is loading and error state on failure", () => {
+    const loadingCtrl = createMockController({
+      base: null,
+      isLoadingBase: true,
+    });
+
+    const { unmount } = renderWithBaseProviders(
+      <BaseView pageId="page-base-1" controller={loadingCtrl} />,
+    );
+    expect(screen.getByRole("status", { name: "Loading base" })).toBeTruthy();
+    unmount();
+
+    const errorCtrl = createMockController({
+      base: null,
+      isLoadingBase: false,
+      isBaseError: true,
+      baseError: new Error("Network failure"),
+    });
+    renderWithBaseProviders(
+      <BaseView pageId="page-base-1" controller={errorCtrl} />,
+    );
+
+    expect(screen.getByText("Failed to load base")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(errorCtrl.refetchAll).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders semantic table, titleSlot, formatted cells, formula errors, safe/unsafe URLs, and presence ring", () => {
+    const views = createSampleViews();
+    views[0].config = {
+      sorts: [{ propertyId: "prpBudget", direction: "desc" }],
+    };
+    const base = createSampleBaseInfo({ views });
+    const controller = createMockController({
+      base,
+      activeView: views[0],
+      sorts: [{ propertyId: "prpBudget", direction: "desc" }],
+      presencePeers: [
+        {
+          userId: "user-2",
+          socketId: "sock-2",
+          pageId: "page-base-1",
+          rowId: "row-1",
+          propertyId: "prpTitle",
+          updatedAt: Date.now(),
+        },
+      ],
+    });
+
+    renderWithBaseProviders(
+      <BaseView
+        pageId="page-base-1"
+        editable
+        titleSlot={<h1 data-testid="custom-title">Roadmap Heading</h1>}
+        controller={controller}
+      />,
+    );
+
+    expect(screen.getByTestId("custom-title").textContent).toBe(
+      "Roadmap Heading",
+    );
+
+    const table = screen.getByRole("table");
+    expect(table).toBeTruthy();
+
+    // Sorted column header sets aria-sort="descending" on <th scope="col">, not on others
+    const budgetTh = screen
+      .getByRole("button", { name: /Budget/i })
+      .closest("th");
+    const titleTh = screen
+      .getByRole("button", { name: /^Title$/i })
+      .closest("th");
+    expect(budgetTh?.getAttribute("aria-sort")).toBe("descending");
+    expect(titleTh?.getAttribute("aria-sort")).toBeNull();
+
+    // Formatted currency, multi_select, person, page, relation, formula result, formula error
+    expect(screen.getByText("$1,250.50")).toBeTruthy();
+    expect(screen.getByText("Urgent")).toBeTruthy();
+    expect(screen.getAllByText("Alice Rivera").length).toBeGreaterThan(0);
+    expect(screen.getByText("Architecture Spec")).toBeTruthy();
+    expect(screen.getByText("Backend API Task")).toBeTruthy();
+    expect(screen.getByText("Launch Alpha!")).toBeTruthy();
+
+    // Formula error badge with tooltip/title
+    const errorBadge = screen.getByText("#DIV/0!");
+    expect(
+      errorBadge.closest("[data-formula-error]")?.getAttribute("title"),
+    ).toContain("Division by zero");
+
+    // Safe https:// URL renders clickable anchor; unsafe javascript: URL renders inert text only
+    const safeLink = screen.getByRole("link", {
+      name: /https:\/\/example\.com\/alpha/i,
+    });
+    expect(safeLink.getAttribute("href")).toBe("https://example.com/alpha");
+    expect(safeLink.getAttribute("target")).toBe("_blank");
+    expect(safeLink.getAttribute("rel")).toContain("noopener");
+
+    expect(screen.getByText("javascript:alert(1)")).toBeTruthy();
+    expect(
+      screen.queryByRole("link", { name: /javascript:alert/i }),
+    ).toBeNull();
+
+    // Collaborator presence ring on row-1 prpTitle
+    const presenceCell = table.querySelector(
+      "[data-row-id='row-1'][data-property-id='prpTitle'][data-has-presence='true']",
+    );
+    expect(presenceCell).toBeTruthy();
+  });
+
+  it("supports inline cell editing for text, number, checkbox, choice (+ inline create option), and date", async () => {
+    const controller = createMockController();
+
+    renderWithBaseProviders(
+      <BaseView pageId="page-base-1" editable controller={controller} />,
+    );
+
+    // 1. Text cell inline edit + broadcastPresence
+    fireEvent.click(screen.getByText("Launch Alpha"));
+    expect(controller.broadcastPresence).toHaveBeenCalledWith(
+      "row-1",
+      "prpTitle",
+    );
+    const titleInput = screen.getByDisplayValue("Launch Alpha");
+    fireEvent.change(titleInput, { target: { value: "Launch Beta" } });
+    fireEvent.keyDown(titleInput, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(controller.updateRowCells).toHaveBeenCalledWith("row-1", {
+        prpTitle: "Launch Beta",
+      });
+    });
+
+    // 2. Number cell inline edit
+    fireEvent.click(screen.getByText("$1,250.50"));
+    const numInput = screen.getByDisplayValue("1250.5");
+    fireEvent.change(numInput, { target: { value: "2500" } });
+    fireEvent.blur(numInput);
+
+    await waitFor(() => {
+      expect(controller.updateRowCells).toHaveBeenCalledWith("row-1", {
+        prpBudget: 2500,
+      });
+    });
+
+    // 3. Checkbox immediate toggle
+    const row1Checkboxes = screen.getAllByRole("checkbox", {
+      name: "Approved",
+    });
+    fireEvent.click(row1Checkboxes[0]);
+    expect(controller.updateRowCells).toHaveBeenCalledWith("row-1", {
+      prpDone: false,
+    });
+
+    // 4. Date cell inline edit
+    fireEvent.click(screen.getByText("2026-07-15"));
+    const dateInput = screen.getByDisplayValue("2026-07-15");
+    fireEvent.change(dateInput, { target: { value: "2026-08-01" } });
+    fireEvent.blur(dateInput);
+
+    await waitFor(() => {
+      expect(controller.updateRowCells).toHaveBeenCalledWith("row-1", {
+        prpDue: "2026-08-01",
+      });
+    });
+
+    // 5. Multi-select inline option creation
+    fireEvent.click(screen.getByText("Urgent"));
+    const optionSearch = await screen.findByPlaceholderText(
+      /Search or create option/i,
+    );
+    fireEvent.change(optionSearch, { target: { value: "Frontend" } });
+    const createOptBtn = await screen.findByRole("button", {
+      name: /Create "Frontend"/i,
+    });
+    fireEvent.click(createOptBtn);
+
+    await waitFor(() => {
+      expect(controller.updateProperty).toHaveBeenCalledWith(
+        expect.objectContaining({
+          propertyId: "prpTags",
+        }),
+      );
+      expect(controller.updateRowCells).toHaveBeenCalledWith(
+        "row-1",
+        expect.objectContaining({
+          prpTags: expect.arrayContaining(["optUrgent"]),
+        }),
+      );
+    });
+  });
+
+  it("supports adding columns, renaming columns, formula syntax validation + prop() chips, and primary column protection", async () => {
+    const controller = createMockController();
+
+    renderWithBaseProviders(
+      <BaseView pageId="page-base-1" editable controller={controller} />,
+    );
+
+    // 1. Primary column cannot change type or be deleted
+    fireEvent.click(screen.getByRole("button", { name: /^Title$/i }));
+    const deletePrimaryBtn = await screen.findByRole("button", {
+      name: "Delete property",
+    });
+    expect((deletePrimaryBtn as HTMLButtonElement).disabled).toBe(true);
+
+    // Rename primary column works
+    const renameInput = screen.getByLabelText("Property name");
+    fireEvent.change(renameInput, { target: { value: "Task Name" } });
+    fireEvent.keyDown(renameInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(controller.updateProperty).toHaveBeenCalledWith(
+        expect.objectContaining({
+          propertyId: "prpTitle",
+          name: "Task Name",
+        }),
+      );
+    });
+
+    // 2. Formula column configuration: live syntax & reference validation + quick-insert chip
+    fireEvent.click(screen.getByRole("button", { name: /Summary Formula/i }));
+    const formulaInput = await screen.findByLabelText("Formula expression");
+
+    // Invalid unclosed paren -> blocks save and shows #SYNTAX!
+    fireEvent.change(formulaInput, { target: { value: 'concat("a"' } });
+    expect(await screen.findByText(/#SYNTAX!/i)).toBeTruthy();
+    const saveFormulaBtn = screen.getByRole("button", { name: "Save formula" });
+    expect((saveFormulaBtn as HTMLButtonElement).disabled).toBe(true);
+
+    // Unknown prop -> shows #REF!
+    fireEvent.change(formulaInput, {
+      target: { value: 'prop("NonExistent")' },
+    });
+    expect(await screen.findByText(/#REF!/i)).toBeTruthy();
+
+    // Clear and click quick-insert chip for Budget
+    fireEvent.change(formulaInput, { target: { value: "" } });
+    fireEvent.click(
+      screen.getByRole("button", { name: 'Insert prop("Budget")' }),
+    );
+    expect((formulaInput as HTMLTextAreaElement).value).toContain(
+      'prop("Budget")',
+    );
+    expect((saveFormulaBtn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(saveFormulaBtn);
+
+    await waitFor(() => {
+      expect(controller.updateProperty).toHaveBeenCalledWith(
+        expect.objectContaining({
+          propertyId: "prpFormula",
+          typeOptions: expect.objectContaining({
+            expression: 'prop("Budget")',
+          }),
+        }),
+      );
+    });
+
+    // 3. Add property button at right edge of table header
+    fireEvent.click(screen.getByRole("button", { name: "Add property" }));
+    const newPropName = await screen.findByLabelText("New property name");
+    fireEvent.change(newPropName, { target: { value: "Priority" } });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create Select property" }),
+    );
+
+    await waitFor(() => {
+      expect(controller.createProperty).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Priority",
+          type: "select",
+        }),
+      );
+    });
+  });
+
+  it("supports multi-row selection + batch delete, toolbar search, CSV export, filter/sort/hide, and grouped table sections", async () => {
+    const views = createSampleViews();
+    views[0].config = {
+      groupByPropertyId: "prpStatus",
+    };
+    const base = createSampleBaseInfo({ views });
+    const controller = createMockController({
+      base,
+      activeView: views[0],
+      groupByPropertyId: "prpStatus",
+    });
+
+    renderWithBaseProviders(
+      <BaseView pageId="page-base-1" editable controller={controller} />,
+    );
+
+    // Grouped sections rendered for Status options + per-group "+ New" row creation
+    expect(
+      screen.getByRole("button", { name: /Toggle group In progress/i }),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add row in In progress" }),
+    );
+    expect(controller.createRow).toHaveBeenCalledWith({
+      cells: { prpStatus: "optDoing" },
+    });
+
+    // Multi-row select all & batch delete
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Select all loaded rows" }),
+    );
+    expect(screen.getByText("2 selected")).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete selected rows" }),
+    );
+    await waitFor(() => {
+      expect(controller.deleteRows).toHaveBeenCalledWith(["row-1", "row-2"]);
+    });
+
+    // Search input & Export CSV
+    const searchInput = screen.getByLabelText("Search rows");
+    fireEvent.change(searchInput, { target: { value: "Alpha" } });
+    expect(controller.setSearch).toHaveBeenCalledWith("Alpha");
+
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    expect(controller.exportCsv).toHaveBeenCalledTimes(1);
+
+    // Filter builder: add filter rule
+    fireEvent.click(screen.getByRole("button", { name: /^Filter/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add filter" }));
+    await waitFor(() => {
+      expect(controller.updateView).toHaveBeenCalledWith(
+        expect.objectContaining({
+          viewId: "view-table-1",
+          config: expect.objectContaining({
+            filters: expect.arrayContaining([
+              expect.objectContaining({ propertyId: "prpTitle" }),
+            ]),
+          }),
+        }),
+      );
+    });
+
+    // Sort builder: add sort rule
+    fireEvent.click(screen.getByRole("button", { name: /^Sort/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add sort" }));
+    await waitFor(() => {
+      expect(controller.updateView).toHaveBeenCalledWith(
+        expect.objectContaining({
+          viewId: "view-table-1",
+          config: expect.objectContaining({
+            sorts: expect.arrayContaining([
+              expect.objectContaining({ direction: "asc" }),
+            ]),
+          }),
+        }),
+      );
+    });
+
+    // Column visibility menu: hide Budget column
+    fireEvent.click(screen.getByRole("button", { name: /^Properties/i }));
+    const hideBudgetSwitch = await screen.findByRole("checkbox", {
+      name: "Toggle Budget column visibility",
+    });
+    fireEvent.click(hideBudgetSwitch);
+    await waitFor(() => {
+      expect(controller.updateView).toHaveBeenCalledWith(
+        expect.objectContaining({
+          viewId: "view-table-1",
+          config: expect.objectContaining({
+            hiddenPropertyIds: ["prpBudget"],
+          }),
+        }),
+      );
+    });
+  });
+
+  it("opens BaseRowDetailDrawer, syncs ?row=<rowId> in full-page URL, edits fields, and deletes row", async () => {
+    const controller = createMockController();
+
+    renderWithBaseProviders(
+      <BaseView pageId="page-base-1" editable controller={controller} />,
+      {
+        initialEntries: ["/s/engineering/p/product-roadmap-base123456"],
+      },
+    );
+
+    // Click row-1 "Open" button
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open row Launch Alpha" }),
+    );
+
+    // URL query param synced with ?row=row-1
+    await waitFor(() => {
+      expect(screen.getByTestId("router-location").textContent).toContain(
+        "?row=row-1",
+      );
+    });
+
+    // Drawer shows vertical record editor + delete row button
+    const drawer = await screen.findByRole("dialog");
+    const drawerTitleInput = within(drawer).getByLabelText("Record title");
+    fireEvent.change(drawerTitleInput, {
+      target: { value: "Launch Alpha v2" },
+    });
+    fireEvent.blur(drawerTitleInput);
+
+    await waitFor(() => {
+      expect(controller.updateRowCells).toHaveBeenCalledWith("row-1", {
+        prpTitle: "Launch Alpha v2",
+      });
+    });
+
+    // Delete row from drawer deletes row and clears ?row=
+    fireEvent.click(within(drawer).getByRole("button", { name: "Delete row" }));
+    await waitFor(() => {
+      expect(controller.deleteRows).toHaveBeenCalledWith(["row-1"]);
+      expect(screen.getByTestId("router-location").textContent).not.toContain(
+        "row=row-1",
+      );
+    });
+  });
+
+  it("renders Kanban BaseBoardView when view.type === 'board' with status columns, quick move, + New card, and drawer open", async () => {
+    const views = createSampleViews();
+    const base = createSampleBaseInfo({ views });
+    const controller = createMockController({
+      base,
+      activeView: views[1],
+      activeViewId: views[1].id,
+    });
+
+    renderWithBaseProviders(
+      <BaseView pageId="page-base-1" editable controller={controller} />,
+    );
+
+    // Renders Kanban columns for Not started, In progress, Done
+    expect(screen.getByTestId("board-column-optTodo")).toBeTruthy();
+    expect(screen.getByTestId("board-column-optDoing")).toBeTruthy();
+    expect(screen.getByTestId("board-column-optDone")).toBeTruthy();
+
+    // "+ New" inside Done column creates a row with prpStatus: "optDone"
+    const doneColumn = screen.getByTestId("board-column-optDone");
+    fireEvent.click(within(doneColumn).getByRole("button", { name: /New/i }));
+    expect(controller.createRow).toHaveBeenCalledWith({
+      cells: { prpStatus: "optDone" },
+    });
+
+    // Quick-move menu moves card to Done
+    fireEvent.click(
+      screen.getByRole("button", { name: "Move card Launch Alpha" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: /Move to Done/i }),
+    );
+    await waitFor(() => {
+      expect(controller.moveRow).toHaveBeenCalledWith({
+        rowId: "row-1",
+        groupPatch: { prpStatus: "optDone" },
+      });
+    });
+
+    // Clicking card title opens row detail drawer
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open card Launch Alpha" }),
+    );
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
+
+  it("strictly disables all mutation controls when editable={false} while keeping Search and CSV Export active", () => {
+    const controller = createMockController();
+
+    renderWithBaseProviders(
+      <BaseView
+        pageId="page-base-1"
+        editable={false}
+        embedded
+        controller={controller}
+      />,
+    );
+
+    // No mutation buttons rendered
+    expect(screen.queryByRole("button", { name: "New" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New row" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add property" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add view" })).toBeNull();
+    expect(
+      screen.queryByRole("checkbox", { name: "Select all loaded rows" }),
+    ).toBeNull();
+
+    // Clicking a text cell or checkbox does NOT open an input or trigger updateRowCells
+    fireEvent.click(screen.getByText("Launch Alpha"));
+    expect(screen.queryByDisplayValue("Launch Alpha")).toBeNull();
+
+    const checkboxes = screen.getAllByRole("checkbox", { name: "Approved" });
+    fireEvent.click(checkboxes[0]);
+    expect(controller.updateRowCells).not.toHaveBeenCalled();
+
+    // Search and Export CSV remain available and functional
+    fireEvent.change(screen.getByLabelText("Search rows"), {
+      target: { value: "Roadmap" },
+    });
+    expect(controller.setSearch).toHaveBeenCalledWith("Roadmap");
+
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    expect(controller.exportCsv).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders remaining property types (select, created_time, last_edited_time, last_edited_by), blocks data:/vbscript: URLs, and edits entity cells", async () => {
+    const base = createSampleBaseInfo();
+    const now = "2026-06-01T10:00:00.000Z";
+    base.properties.push(
+      {
+        id: "prpPriority",
+        pageId: "page-base-1",
+        name: "Priority",
+        type: "select",
+        position: "b3",
+        typeOptions: {
+          options: [
+            { id: "optHigh", name: "High", color: "brown" },
+            { id: "optLow", name: "Low", color: "purple" },
+          ],
+        },
+        isPrimary: false,
+        schemaVersion: 1,
+        workspaceId: "ws-1",
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "prpPct",
+        pageId: "page-base-1",
+        name: "Completion",
+        type: "number",
+        position: "b4",
+        typeOptions: { format: "percent", precision: 0 },
+        isPrimary: false,
+        schemaVersion: 1,
+        workspaceId: "ws-1",
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "prpCreatedTime",
+        pageId: "page-base-1",
+        name: "Created Time",
+        type: "created_time",
+        position: "b5",
+        typeOptions: null,
+        isPrimary: false,
+        schemaVersion: 1,
+        workspaceId: "ws-1",
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "prpEditedTime",
+        pageId: "page-base-1",
+        name: "Edited Time",
+        type: "last_edited_time",
+        position: "b6",
+        typeOptions: null,
+        isPrimary: false,
+        schemaVersion: 1,
+        workspaceId: "ws-1",
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "prpEditedBy",
+        pageId: "page-base-1",
+        name: "Edited By",
+        type: "last_edited_by",
+        position: "b7",
+        typeOptions: null,
+        isPrimary: false,
+        schemaVersion: 1,
+        workspaceId: "ws-1",
+        createdAt: now,
+        updatedAt: now,
+      },
+    );
+
+    const controller = createMockController({ base });
+    controller.rows[0].cells.prpPriority = "optHigh";
+    controller.rows[0].cells.prpPct = 85;
+    controller.rows[1].cells.prpUrl =
+      "data:text/html,<script>alert(1)</script>";
+
+    renderWithBaseProviders(
+      <BaseView pageId="page-base-1" editable controller={controller} />,
+    );
+
+    expect(screen.getByText("High")).toBeTruthy();
+    expect(screen.getByText("85%")).toBeTruthy();
+    expect(screen.getAllByText("Bob Chen").length).toBeGreaterThan(0);
+
+    // data: URL is strictly inert text (no anchor rendered)
+    expect(
+      screen.getByText("data:text/html,<script>alert(1)</script>"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /data:text\/html/i })).toBeNull();
+
+    // Entity picker: toggle Bob Chen on row-1 Owner (person)
+    const ownerTrigger = screen.getByRole("button", {
+      name: "Owner: Alice Rivera",
+    });
+    fireEvent.click(ownerTrigger);
+    const bobBtn = await screen.findByRole("button", { name: "Bob Chen" });
+    fireEvent.click(bobBtn);
+    await waitFor(() => {
+      expect(controller.updateRowCells).toHaveBeenCalledWith("row-1", {
+        prpOwner: ["user-1", "user-2"],
+      });
+    });
+  });
+
+  it("supports column resize handle, #CYCLE! formula self-reference guard, view switching/creation, deep-linked ?row= on mount, and embedded local drawer", async () => {
+    const controller = createMockController();
+
+    const { unmount } = renderWithBaseProviders(
+      <BaseView pageId="page-base-1" editable controller={controller} />,
+      {
+        initialEntries: [
+          "/s/engineering/p/product-roadmap-base123456?view=view-table-1&row=row-2",
+        ],
+      },
+    );
+
+    // 1. Deep-linked ?row=row-2 opens drawer immediately on mount while preserving ?view=
+    const drawer = await screen.findByRole("dialog");
+    expect(within(drawer).getByDisplayValue("Unsafe Link Row")).toBeTruthy();
+    expect(screen.getByTestId("router-location").textContent).toContain(
+      "view=view-table-1",
+    );
+    expect(screen.getByTestId("router-location").textContent).toContain(
+      "row=row-2",
+    );
+
+    // 2. Column drag-resize handle updates width and commits via updateView
+    const resizeHandle = screen.getByRole("separator", {
+      name: "Resize Budget column",
+    });
+    fireEvent.mouseDown(resizeHandle, { clientX: 200 });
+    fireEvent.mouseMove(window, { clientX: 280 });
+    fireEvent.mouseUp(window);
+
+    await waitFor(() => {
+      expect(controller.updateView).toHaveBeenCalledWith(
+        expect.objectContaining({
+          viewId: "view-table-1",
+          config: expect.objectContaining({
+            columnWidths: expect.objectContaining({ prpBudget: 260 }),
+          }),
+        }),
+      );
+    });
+
+    // 3. Formula self-reference reports #CYCLE!
+    fireEvent.click(screen.getByRole("button", { name: /Summary Formula/i }));
+    const formulaInput = await screen.findByLabelText("Formula expression");
+    fireEvent.change(formulaInput, {
+      target: { value: 'prop("Summary Formula")' },
+    });
+    expect(await screen.findByText(/#CYCLE!/i)).toBeTruthy();
+
+    // 4. Switch view tab & create Board view
+    fireEvent.click(screen.getByRole("tab", { name: "Kanban Board" }));
+    expect(controller.setActiveViewId).toHaveBeenCalledWith("view-board-1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add view" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Board" }));
+    await waitFor(() => {
+      expect(controller.createView).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "board",
+          config: { groupByPropertyId: "prpStatus" },
+        }),
+      );
+    });
+
+    unmount();
+
+    // 5. Embedded BaseView opens drawer in local state without touching parent URL ?row=
+    const embeddedCtrl = createMockController();
+    renderWithBaseProviders(
+      <BaseView
+        pageId="page-base-1"
+        editable
+        embedded
+        controller={embeddedCtrl}
+      />,
+      {
+        initialEntries: ["/s/engineering/p/host-doc-1234567890"],
+      },
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open row Launch Alpha" }),
+    );
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(screen.getByTestId("router-location").textContent).toBe(
+      "/s/engineering/p/host-doc-1234567890",
+    );
+  });
+
+  it("prompts to create a Status property when Board view has no select or status column", async () => {
+    const base = createSampleBaseInfo();
+    base.properties = base.properties.filter(
+      (p) => p.type !== "status" && p.type !== "select",
+    );
+    const boardView = base.views[1];
+    boardView.config = {};
+    const controller = createMockController({
+      base,
+      activeView: boardView,
+      activeViewId: boardView.id,
+    });
+
+    renderWithBaseProviders(
+      <BaseView pageId="page-base-1" editable controller={controller} />,
+    );
+
+    expect(
+      screen.getByText("This board has no grouping property yet."),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create a status property" }),
+    );
+    await waitFor(() => {
+      expect(controller.createProperty).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Status",
+          type: "status",
+        }),
+      );
+    });
+  });
+});

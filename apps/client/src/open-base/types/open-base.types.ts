@@ -696,9 +696,7 @@ export interface IOpenBaseController {
   moveProperty: (
     input: Omit<MoveBasePropertyInput, "pageId">,
   ) => Promise<IBasePropertyMoveResponse>;
-  deleteProperty: (
-    propertyId: string,
-  ) => Promise<IBasePropertyDeleteResponse>;
+  deleteProperty: (propertyId: string) => Promise<IBasePropertyDeleteResponse>;
 
   createRow: (
     input?: Omit<CreateBaseRowInput, "pageId">,
@@ -720,13 +718,8 @@ export interface IOpenBaseController {
   ) => Promise<IBaseViewMutationResponse>;
   deleteView: (viewId: string) => Promise<IBaseViewDeleteResponse>;
 
-  exportCsv: (
-    input?: Omit<ExportBaseCsvInput, "pageId">,
-  ) => Promise<void>;
-  broadcastPresence: (
-    rowId: string | null,
-    propertyId: string | null,
-  ) => void;
+  exportCsv: (input?: Omit<ExportBaseCsvInput, "pageId">) => Promise<void>;
+  broadcastPresence: (rowId: string | null, propertyId: string | null) => void;
 }
 
 export type UseOpenBaseControllerHook = (

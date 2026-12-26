@@ -2,15 +2,11 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { Button } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
-import {
-  IconTable,
-  IconLayoutKanban,
-  IconTemplate,
-} from "@tabler/icons-react";
+import { IconTable, IconLayoutKanban, IconTemplate } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { useAtomValue } from "jotai";
 import { ErrorBoundary } from "react-error-boundary";
-import { useConvertPageToBaseMutation } from "@/ee/base/queries/base-query";
+import { useConvertPageToBaseMutation } from "@/open-base";
 import {
   pageEditorAtom,
   titleEditorAtom,

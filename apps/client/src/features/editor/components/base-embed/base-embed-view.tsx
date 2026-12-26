@@ -2,9 +2,7 @@ import { NodeViewWrapper, NodeViewProps } from "@tiptap/react";
 import { ActionIcon, Box, Menu, Text } from "@mantine/core";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { BaseView } from "@/ee/base/components/base-view";
-import { BaseTableSkeleton } from "@/ee/base/components/base-table-skeleton";
-import { useBaseQuery } from "@/ee/base/queries/base-query";
+import { BaseTableSkeleton, BaseView, useBaseQuery } from "@/open-base";
 import { pinOffsetWatcher } from "@docmost/editor-ext";
 import { useHasFeature } from "@/ee/hooks/use-feature";
 import { Feature } from "@/ee/features";
@@ -63,9 +61,11 @@ export function BaseEmbedView({ node, editor, deleteNode }: NodeViewProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   // Suppress the query while the slash command awaits the server-assigned
   // pageId; useBaseQuery would otherwise fire with an empty key.
-  const { data: base, isLoading, isError } = useBaseQuery(
-    pendingKey ? "" : pageId ?? "",
-  );
+  const {
+    data: base,
+    isLoading,
+    isError,
+  } = useBaseQuery(pendingKey ? "" : (pageId ?? ""));
   const { data: page } = usePageQuery({ pageId: pageId ?? undefined });
   const clipboard = useClipboard({ timeout: 500 });
 
@@ -145,7 +145,9 @@ export function BaseEmbedView({ node, editor, deleteNode }: NodeViewProps) {
       <BaseView
         pageId={pageId}
         embedded
-        editable={hasBases && editor.isEditable && (base?.permissions?.canEdit ?? false)}
+        editable={
+          hasBases && editor.isEditable && (base?.permissions?.canEdit ?? false)
+        }
       />
     );
   }

@@ -1,9 +1,10 @@
 import { useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useSharePageQuery } from "@/features/share/queries/share-query.ts";
-import { Skeleton, Stack } from "@mantine/core";
+import { Skeleton, Stack, Title } from "@mantine/core";
 import React, { useEffect } from "react";
 import ReadonlyPageEditor from "@/features/editor/readonly-page-editor.tsx";
+import { BaseView } from "@/open-base";
 import { extractPageSlugId } from "@/lib";
 import { Error404 } from "@/components/ui/error-404.tsx";
 import { useAtomValue } from "jotai";
@@ -29,7 +30,6 @@ export default function SharedPage() {
   useEffect(() => {
     if (shareId && data) {
       if (data.share.key !== shareId) {
-
         // Check if the current page is part of the active sharing tree (sidebar) - If we are part of it, we will not redirect, keeping the sidebar visible.
         const isPartOfTree =
           sharedTreeData && isPageInTree(sharedTreeData, data.page.slugId);
@@ -74,14 +74,31 @@ export default function SharedPage() {
 
       <DocsBreadcrumbs />
 
-      <ReadonlyPageEditor
-        key={data.page.id}
-        title={data.page.title}
-        content={data.page.content}
-        pageId={data.page.id}
-        shareId={data.share.id}
-        trailingSpace={false}
-      />
+      {data.page.isBase ? (
+        <BaseView
+          key={data.page.id}
+          pageId={data.page.id}
+          editable={false}
+          publicContext={{ shareId: data.share.key }}
+          titleSlot={
+            <div className="page-title">
+              <Title order={1}>
+                {data.page.icon ? `${data.page.icon} ` : ""}
+                {data.page.title || t("Untitled")}
+              </Title>
+            </div>
+          }
+        />
+      ) : (
+        <ReadonlyPageEditor
+          key={data.page.id}
+          title={data.page.title}
+          content={data.page.content}
+          pageId={data.page.id}
+          shareId={data.share.id}
+          trailingSpace={false}
+        />
+      )}
 
       <DocsPageNav />
 

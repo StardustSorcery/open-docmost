@@ -1,8 +1,9 @@
 import { useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { Skeleton, Stack, Text } from "@mantine/core";
+import { Skeleton, Stack, Text, Title } from "@mantine/core";
 import React from "react";
 import ReadonlyPageEditor from "@/features/editor/readonly-page-editor.tsx";
+import { BaseView } from "@/open-base";
 import { extractPageSlugId } from "@/lib";
 import { Error404 } from "@/components/ui/error-404.tsx";
 import { usePublicSpacePageQuery } from "@/features/public-space/queries/public-space-query.ts";
@@ -66,20 +67,43 @@ export default function PublicSpacePage() {
 
       <DocsBreadcrumbs />
 
-      <ReadonlyPageEditor
-        key={data.page.id}
-        title={data.page.title}
-        content={data.page.content}
-        pageId={data.page.id}
-        spaceSlug={spaceSlug}
-        byline={
-          <DocsByline
-            creator={showAuthor ? data.page.creator : undefined}
-            updatedAt={showUpdatedAt ? data.page.updatedAt : undefined}
-          />
-        }
-        trailingSpace={false}
-      />
+      {data.page.isBase ? (
+        <BaseView
+          key={data.page.id}
+          pageId={data.page.id}
+          editable={false}
+          publicContext={spaceSlug ? { spaceSlug } : undefined}
+          titleSlot={
+            <div>
+              <div className="page-title">
+                <Title order={1}>
+                  {data.page.icon ? `${data.page.icon} ` : ""}
+                  {data.page.title || t("Untitled")}
+                </Title>
+              </div>
+              <DocsByline
+                creator={showAuthor ? data.page.creator : undefined}
+                updatedAt={showUpdatedAt ? data.page.updatedAt : undefined}
+              />
+            </div>
+          }
+        />
+      ) : (
+        <ReadonlyPageEditor
+          key={data.page.id}
+          title={data.page.title}
+          content={data.page.content}
+          pageId={data.page.id}
+          spaceSlug={spaceSlug}
+          byline={
+            <DocsByline
+              creator={showAuthor ? data.page.creator : undefined}
+              updatedAt={showUpdatedAt ? data.page.updatedAt : undefined}
+            />
+          }
+          trailingSpace={false}
+        />
+      )}
 
       <DocsPageNav />
     </div>

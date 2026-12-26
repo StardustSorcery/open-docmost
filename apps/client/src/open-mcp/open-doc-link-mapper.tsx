@@ -3,9 +3,14 @@ import { useEffect } from "react";
 export const OPEN_MCP_GUIDE_URL =
   "https://github.com/StardustSorcery/open-docmost/blob/main/docs/guides/guide-open-mcp.md";
 
-const UPSTREAM_MCP_DOC_URLS = new Set([
-  "https://docmost.com/docs/user-guide/mcp",
-  "https://docmost.com/docs/mcp",
+export const OPEN_BASE_GUIDE_URL =
+  "https://github.com/StardustSorcery/open-docmost/blob/main/docs/guides/guide-open-base.md";
+
+const UPSTREAM_DOC_URL_REWRITES = new Map<string, string>([
+  ["https://docmost.com/docs/user-guide/mcp", OPEN_MCP_GUIDE_URL],
+  ["https://docmost.com/docs/mcp", OPEN_MCP_GUIDE_URL],
+  ["https://docmost.com/docs/user-guide/bases", OPEN_BASE_GUIDE_URL],
+  ["https://docmost.com/docs/bases", OPEN_BASE_GUIDE_URL],
 ]);
 
 function normalizeHref(href: string): string {
@@ -14,12 +19,17 @@ function normalizeHref(href: string): string {
 
 function rewriteAnchorIfNeeded(anchor: HTMLAnchorElement): void {
   const rawHref = anchor.getAttribute("href");
-  if (!rawHref || rawHref === OPEN_MCP_GUIDE_URL) {
+  if (
+    !rawHref ||
+    rawHref === OPEN_MCP_GUIDE_URL ||
+    rawHref === OPEN_BASE_GUIDE_URL
+  ) {
     return;
   }
 
-  if (UPSTREAM_MCP_DOC_URLS.has(normalizeHref(rawHref))) {
-    anchor.setAttribute("href", OPEN_MCP_GUIDE_URL);
+  const targetUrl = UPSTREAM_DOC_URL_REWRITES.get(normalizeHref(rawHref));
+  if (targetUrl) {
+    anchor.setAttribute("href", targetUrl);
   }
 }
 
