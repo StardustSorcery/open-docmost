@@ -1,4 +1,11 @@
-import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
+import React, {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   Button,
   Divider,
@@ -132,17 +139,30 @@ export function BaseRowDetailDrawer({
     error: null,
   });
 
+  const ensureRowBodyPageRef = useRef(ensureRowBodyPage);
+  const getRowBodyPageContentRef = useRef(getRowBodyPageContent);
+
+  useLayoutEffect(() => {
+    ensureRowBodyPageRef.current = ensureRowBodyPage;
+    getRowBodyPageContentRef.current = getRowBodyPageContent;
+  }, [ensureRowBodyPage, getRowBodyPageContent]);
+
+  const hasEnsureRowBodyPage = Boolean(ensureRowBodyPage);
+  const hasGetRowBodyPageContent = Boolean(getRowBodyPageContent);
+
   const activeRowId = opened && row ? row.id : null;
   const hasLinkedBodyIndicator = Boolean(row?.bodyPage?.id);
   const needsAsyncBodyFetch = Boolean(
     activeRowId &&
     (editable
-      ? Boolean(ensureRowBodyPage)
-      : Boolean(hasLinkedBodyIndicator && getRowBodyPageContent)),
+      ? hasEnsureRowBodyPage
+      : Boolean(hasLinkedBodyIndicator && hasGetRowBodyPageContent)),
   );
   const activeRequestKey =
     activeRowId && needsAsyncBodyFetch
-      ? `${activeRowId}::${editable ? "edit" : "ro"}::${hasLinkedBodyIndicator ? "1" : "0"}::${retryNonce}`
+      ? editable
+        ? `${activeRowId}::edit::${retryNonce}`
+        : `${activeRowId}::ro::${hasLinkedBodyIndicator ? "1" : "0"}::${retryNonce}`
       : null;
 
   useEffect(() => {
@@ -152,8 +172,12 @@ export function BaseRowDetailDrawer({
 
     let cancelled = false;
 
-    if (editable && ensureRowBodyPage) {
-      void ensureRowBodyPage(activeRowId)
+    if (editable) {
+      const ensureFn = ensureRowBodyPageRef.current;
+      if (!ensureFn) {
+        return;
+      }
+      void ensureFn(activeRowId)
         .then((res) => {
           if (cancelled) return;
           setBodyState({
@@ -173,9 +197,13 @@ export function BaseRowDetailDrawer({
                 : new Error("Failed to ensure row page"),
           });
         });
-    } else if (!editable && hasLinkedBodyIndicator && getRowBodyPageContent) {
+    } else {
       // Read-only mode: strictly zero DB writes (never call ensureRowBodyPage).
-      void getRowBodyPageContent(activeRowId)
+      const getContentFn = getRowBodyPageContentRef.current;
+      if (!getContentFn) {
+        return;
+      }
+      void getContentFn(activeRowId)
         .then((res) => {
           if (cancelled) return;
           setBodyState({
@@ -200,14 +228,7 @@ export function BaseRowDetailDrawer({
     return () => {
       cancelled = true;
     };
-  }, [
-    activeRowId,
-    activeRequestKey,
-    editable,
-    hasLinkedBodyIndicator,
-    ensureRowBodyPage,
-    getRowBodyPageContent,
-  ]);
+  }, [activeRowId, activeRequestKey, editable]);
 
   const rawPrimary =
     row &&
