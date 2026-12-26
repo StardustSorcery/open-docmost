@@ -132,6 +132,7 @@ function createSubject() {
     findReferencedUserIdsInBaseRows: jest.fn().mockResolvedValue([]),
     findPublicUserSummariesByIds: jest.fn().mockResolvedValue([]),
     findPublicAccessiblePages: jest.fn().mockResolvedValue([]),
+    isPageLinkedAsBaseRowBody: jest.fn().mockResolvedValue(false),
   };
 
   const accessService = {
@@ -436,6 +437,40 @@ describe('OpenBaseSchemaService', () => {
       ).rejects.toThrow(
         new BadRequestException('Only empty pages can be converted to a base'),
       );
+    });
+
+    it('rejects converting a child page linked as a base row body page (cells["__pageId"])', async () => {
+      const { service, repo, pageAccessService } = createSubject();
+      const rowBodyPage = makeBasePage({
+        id: '01950000-0000-7000-8000-000000000055',
+        parentPageId: PARENT_PAGE_ID,
+        isBase: false,
+        textContent: '',
+        content: null,
+      });
+
+      repo.findPageByIdOrSlugId.mockResolvedValue(rowBodyPage);
+      pageAccessService.validateCanEdit.mockResolvedValue({
+        hasRestriction: false,
+      });
+      repo.isPageLinkedAsBaseRowBody.mockResolvedValue(true);
+
+      await expect(
+        service.convertPageToBase(makeUser(), makeWorkspace(), {
+          pageId: rowBodyPage.id,
+        }),
+      ).rejects.toThrow(
+        new BadRequestException(
+          'Cannot convert a base row body page into a base',
+        ),
+      );
+
+      expect(repo.isPageLinkedAsBaseRowBody).toHaveBeenCalledWith(
+        rowBodyPage.id,
+        PARENT_PAGE_ID,
+        WORKSPACE_ID,
+      );
+      expect(repo.convertPageToBase).not.toHaveBeenCalled();
     });
   });
 

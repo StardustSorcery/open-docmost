@@ -108,6 +108,7 @@ export class PageService {
     if (createPageDto.parentPageId) {
       const parentPage = await this.pageRepo.findById(
         createPageDto.parentPageId,
+        { trx },
       );
 
       if (
@@ -142,6 +143,7 @@ export class PageService {
       position: await this.nextPagePosition(
         createPageDto.spaceId,
         parentPageId,
+        trx,
       ),
       icon: createPageDto.icon,
       parentPageId: parentPageId,

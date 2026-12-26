@@ -16,8 +16,9 @@ import type {
   KyselyTransaction,
 } from '@docmost/db/types/kysely.types';
 import { dbOrTx, executeTx } from '@docmost/db/utils';
-import type {
-  BaseCellPatchValue,
+import {
+  BASE_ROW_PAGE_ID_CELL_KEY,
+  type BaseCellPatchValue,
   BaseCellsMap,
   BasePropertyType,
   BasePropertyTypeOptions,
@@ -189,6 +190,28 @@ export class OpenBaseSchemaViewsRepo {
       .executeTakeFirstOrThrow();
 
     return updated as Page;
+  }
+
+  async isPageLinkedAsBaseRowBody(
+    pageId: string,
+    parentPageId: string,
+    workspaceId: string,
+    trx?: KyselyTransaction,
+  ): Promise<boolean> {
+    if (!isValidUUID(pageId) || !isValidUUID(parentPageId)) {
+      return false;
+    }
+    const row = await dbOrTx(this.db, trx)
+      .selectFrom('baseRows')
+      .select('id')
+      .where('pageId', '=', parentPageId)
+      .where('workspaceId', '=', workspaceId)
+      .where('deletedAt', 'is', null)
+      .where(sql<boolean>`cells->>${BASE_ROW_PAGE_ID_CELL_KEY} = ${pageId}`)
+      .limit(1)
+      .executeTakeFirst();
+
+    return Boolean(row);
   }
 
   async incrementBaseSchemaVersion(
@@ -365,17 +388,32 @@ export class OpenBaseSchemaViewsRepo {
   ): Promise<Array<{ id: string; cells: BaseCellsMap }>> {
     const rows = await dbOrTx(this.db, trx)
       .selectFrom('baseRows')
-      .select(['id', 'cells'])
+      .select(['id', 'cells', sql<string>`cells::text`.as('cellsJsonText')])
       .where('pageId', '=', pageId)
       .where('deletedAt', 'is', null)
       .orderBy('position', (ob) => ob.collate('C').asc())
       .orderBy('id', 'asc')
       .execute();
 
-    return rows.map((r) => ({
-      id: r.id,
-      cells: ((r.cells as BaseCellsMap) ?? {}) as BaseCellsMap,
-    }));
+    return rows.map((r) => {
+      let cells: BaseCellsMap = {};
+      if (typeof r.cellsJsonText === 'string' && r.cellsJsonText.length > 0) {
+        try {
+          const parsed = JSON.parse(r.cellsJsonText);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            cells = parsed as BaseCellsMap;
+          }
+        } catch {
+          cells = {};
+        }
+      } else if (r.cells && typeof r.cells === 'object') {
+        cells = r.cells as BaseCellsMap;
+      }
+      return {
+        id: r.id,
+        cells,
+      };
+    });
   }
 
   async applyColumnCellPatches(

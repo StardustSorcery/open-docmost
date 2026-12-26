@@ -1,6 +1,11 @@
 import React, { useState } from "react";
-import { ActionIcon } from "@mantine/core";
-import { IconExternalLink, IconMail, IconPencil } from "@tabler/icons-react";
+import { ActionIcon, Tooltip } from "@mantine/core";
+import {
+  IconExternalLink,
+  IconFileText,
+  IconMail,
+  IconPencil,
+} from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import type {
   BaseCellPatchValue,
@@ -276,6 +281,18 @@ export function TextCell({
             </span>
           ) : null)}
       </span>
+      {property.isPrimary && !inDrawer && row.bodyPage?.hasContent === true && (
+        <Tooltip label={t("Has page content")} withArrow openDelay={200}>
+          <span
+            className={classes.bodyPageIndicator}
+            role="img"
+            aria-label={t("Has page content")}
+            data-testid={`row-body-indicator-${row.id}`}
+          >
+            <IconFileText size={14} aria-hidden="true" />
+          </span>
+        </Tooltip>
+      )}
       {property.isPrimary && !inDrawer && onOpenRow && (
         <button
           type="button"

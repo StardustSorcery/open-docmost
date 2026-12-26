@@ -4,7 +4,7 @@ import { useSharePageQuery } from "@/features/share/queries/share-query.ts";
 import { Skeleton, Stack, Title } from "@mantine/core";
 import React, { useEffect } from "react";
 import ReadonlyPageEditor from "@/features/editor/readonly-page-editor.tsx";
-import { BaseView } from "@/open-base";
+import { BaseRowPageHeader, BaseView } from "@/open-base";
 import { extractPageSlugId } from "@/lib";
 import { Error404 } from "@/components/ui/error-404.tsx";
 import { useAtomValue } from "jotai";
@@ -90,14 +90,24 @@ export default function SharedPage() {
           }
         />
       ) : (
-        <ReadonlyPageEditor
-          key={data.page.id}
-          title={data.page.title}
-          content={data.page.content}
-          pageId={data.page.id}
-          shareId={data.share.id}
-          trailingSpace={false}
-        />
+        <>
+          {Boolean(data.page.parentPageId) && (
+            <BaseRowPageHeader
+              bodyPageId={data.page.id}
+              editable={false}
+              publicContext={{ shareId: data.share.key }}
+              variant="public"
+            />
+          )}
+          <ReadonlyPageEditor
+            key={data.page.id}
+            title={data.page.title}
+            content={data.page.content}
+            pageId={data.page.id}
+            shareId={data.share.id}
+            trailingSpace={false}
+          />
+        </>
       )}
 
       <DocsPageNav />

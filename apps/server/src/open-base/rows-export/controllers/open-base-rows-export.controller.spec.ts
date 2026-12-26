@@ -31,11 +31,20 @@ import {
 import {
   CreateBaseRowDto,
   DeleteBaseRowsDto,
+  EnsureBaseRowPageDto,
   ExportBaseCsvDto,
+  GetBaseRowByBodyPageDto,
+  GetBaseRowPageContentDto,
   MoveBaseRowDto,
   QueryBaseRowsDto,
   UpdateBaseRowCellsDto,
 } from '../dto/open-base-rows-export.dto';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
+import { PageRepo } from '@docmost/db/repos/page/page.repo';
+import { PageAccessService } from '../../../core/page/page-access/page-access.service';
+import { PageModule } from '../../../core/page/page.module';
+import { PageService } from '../../../core/page/services/page.service';
 import { OpenBaseRowsExportModule } from '../open-base-rows-export.module';
 import { OpenBaseExportService } from '../services/open-base-export.service';
 import { OpenBaseRowsService } from '../services/open-base-rows.service';
@@ -74,6 +83,9 @@ describe('OpenBaseRowsController, OpenBaseExportController, Guard & DTOs', () =>
       updateCells: jest.fn(),
       moveRow: jest.fn(),
       deleteRows: jest.fn(),
+      ensureRowPage: jest.fn(),
+      getRowPageContent: jest.fn(),
+      findRowByBodyPage: jest.fn(),
       queryAllMatchingRowsForExport: jest.fn(),
     } as unknown as jest.Mocked<OpenBaseRowsService>;
 
@@ -121,6 +133,21 @@ describe('OpenBaseRowsController, OpenBaseExportController, Guard & DTOs', () =>
         },
         { fn: rowsController.moveRow, path: 'move', scope: 'write' },
         { fn: rowsController.deleteRows, path: 'delete', scope: 'write' },
+        {
+          fn: (rowsController as any).ensureRowPage,
+          path: 'ensure-page',
+          scope: 'write',
+        },
+        {
+          fn: (rowsController as any).getRowPageContent,
+          path: 'page-content',
+          scope: 'read',
+        },
+        {
+          fn: (rowsController as any).findRowByBodyPage,
+          path: 'by-body-page',
+          scope: 'read',
+        },
         {
           fn: exportController.exportCsv,
           path: 'export-csv',
@@ -217,6 +244,50 @@ describe('OpenBaseRowsController, OpenBaseExportController, Guard & DTOs', () =>
         { pageId: BASE_PAGE_ID, rowIds: ['r1'] },
         ws,
         user,
+      );
+
+      (rowsService as any).ensureRowPage.mockResolvedValueOnce({
+        page: { id: 'body-1' },
+        row: { id: 'r1' },
+        created: true,
+      });
+      await (rowsController as any).ensureRowPage(
+        { pageId: BASE_PAGE_ID, rowId: 'r1' },
+        ws,
+        user,
+      );
+      expect((rowsService as any).ensureRowPage).toHaveBeenCalledWith(
+        { pageId: BASE_PAGE_ID, rowId: 'r1' },
+        ws,
+        user,
+      );
+
+      (rowsService as any).getRowPageContent.mockResolvedValueOnce({
+        page: null,
+      });
+      await (rowsController as any).getRowPageContent(
+        { pageId: BASE_PAGE_ID, rowId: 'r1', shareId: 'sh-1' },
+        ws,
+        null,
+      );
+      expect((rowsService as any).getRowPageContent).toHaveBeenCalledWith(
+        { pageId: BASE_PAGE_ID, rowId: 'r1', shareId: 'sh-1' },
+        ws,
+        null,
+      );
+
+      (rowsService as any).findRowByBodyPage.mockResolvedValueOnce({
+        found: false,
+      });
+      await (rowsController as any).findRowByBodyPage(
+        { bodyPageId: 'body-1', spaceSlug: 'docs-pub' },
+        ws,
+        null,
+      );
+      expect((rowsService as any).findRowByBodyPage).toHaveBeenCalledWith(
+        { bodyPageId: 'body-1', spaceSlug: 'docs-pub' },
+        ws,
+        null,
       );
     });
   });
@@ -476,6 +547,62 @@ describe('OpenBaseRowsController, OpenBaseExportController, Guard & DTOs', () =>
         { type: 'body', metatype: ExportBaseCsvDto },
       );
       expect(exportDto.visiblePropertyIds).toEqual(['prp_title', 'prp_score']);
+
+      const ensureDto = await pipe.transform(
+        {
+          pageId: BASE_PAGE_ID,
+          rowId: 'row-1',
+          extraField: 'stripped',
+        },
+        { type: 'body', metatype: EnsureBaseRowPageDto },
+      );
+      expect(ensureDto).toEqual({ pageId: BASE_PAGE_ID, rowId: 'row-1' });
+
+      const contentDto = await pipe.transform(
+        {
+          pageId: BASE_PAGE_ID,
+          rowId: 'row-1',
+          shareId: 'sh-1',
+          spaceSlug: 'pub',
+          extraField: 'stripped',
+        },
+        { type: 'body', metatype: GetBaseRowPageContentDto },
+      );
+      expect(contentDto).toEqual({
+        pageId: BASE_PAGE_ID,
+        rowId: 'row-1',
+        shareId: 'sh-1',
+        spaceSlug: 'pub',
+      });
+
+      const byBodyDto = await pipe.transform(
+        {
+          bodyPageId: 'body-page-1',
+          shareId: 'sh-1',
+          spaceSlug: 'pub',
+          extraField: 'stripped',
+        },
+        { type: 'body', metatype: GetBaseRowByBodyPageDto },
+      );
+      expect(byBodyDto).toEqual({
+        bodyPageId: 'body-page-1',
+        shareId: 'sh-1',
+        spaceSlug: 'pub',
+      });
+
+      await expect(
+        pipe.transform(
+          { pageId: BASE_PAGE_ID, rowId: '' },
+          { type: 'body', metatype: EnsureBaseRowPageDto },
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        pipe.transform(
+          { bodyPageId: '' },
+          { type: 'body', metatype: GetBaseRowByBodyPageDto },
+        ),
+      ).rejects.toThrow(BadRequestException);
     });
 
     it('rejects invalid filter operators, invalid sort directions, missing pageId, and negative offset', async () => {
@@ -521,6 +648,12 @@ describe('OpenBaseRowsController, OpenBaseExportController, Guard & DTOs', () =>
   });
 
   describe('OpenBaseRowsExportModule NestJS DI wiring', () => {
+    @Module({
+      providers: [{ provide: PageService, useValue: { create: jest.fn() } }],
+      exports: [PageService],
+    })
+    class MockPageModule {}
+
     @Global()
     @Module({
       providers: [
@@ -530,6 +663,10 @@ describe('OpenBaseRowsController, OpenBaseExportController, Guard & DTOs', () =>
         { provide: OPEN_BASE_CELL_COERCER, useValue: {} },
         { provide: OPEN_BASE_REALTIME_PUBLISHER, useValue: {} },
         { provide: AUDIT_SERVICE, useValue: { log: jest.fn() } },
+        { provide: PageRepo, useValue: { removePage: jest.fn() } },
+        { provide: PagePermissionRepo, useValue: {} },
+        { provide: PageAccessService, useValue: {} },
+        { provide: EventEmitter2, useValue: { emit: jest.fn() } },
         {
           provide: EnvironmentService,
           useValue: { isCloud: () => false },
@@ -542,15 +679,22 @@ describe('OpenBaseRowsController, OpenBaseExportController, Guard & DTOs', () =>
         OPEN_BASE_CELL_COERCER,
         OPEN_BASE_REALTIME_PUBLISHER,
         AUDIT_SERVICE,
+        PageRepo,
+        PagePermissionRepo,
+        PageAccessService,
+        EventEmitter2,
         EnvironmentService,
       ],
     })
     class MockGlobalDepsModule {}
 
-    it('compiles cleanly in NestJS container resolving controllers and services via shared DI tokens', async () => {
+    it('compiles cleanly in NestJS container resolving controllers and services via shared DI tokens and PageModule', async () => {
       const moduleRef = await Test.createTestingModule({
         imports: [MockGlobalDepsModule, OpenBaseRowsExportModule],
-      }).compile();
+      })
+        .overrideModule(PageModule)
+        .useModule(MockPageModule)
+        .compile();
 
       expect(moduleRef.get(OpenBaseRowsController)).toBeInstanceOf(
         OpenBaseRowsController,

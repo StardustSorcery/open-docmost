@@ -3,7 +3,7 @@ import { parse as parseCookie } from 'cookie';
 import { CacheModule } from '@nestjs/cache-manager';
 import { Module, ValidationPipe } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { EventEmitterModule } from '@nestjs/event-emitter';
+import { EventEmitter2, EventEmitterModule } from '@nestjs/event-emitter';
 import {
   FastifyAdapter,
   NestFastifyApplication,
@@ -14,11 +14,10 @@ import { KYSELY_MODULE_CONNECTION_TOKEN } from 'nestjs-kysely';
 import { DatabaseModule } from '@docmost/db/database.module';
 import { PageListener } from '@docmost/db/listeners/page.listener';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
+import { SpaceMemberRepo } from '@docmost/db/repos/space/space-member.repo';
+import { WatcherRepo } from '@docmost/db/repos/watcher/watcher.repo';
 import type { User, Workspace } from '@docmost/db/types/entity.types';
-import type {
-  KyselyDB,
-  KyselyTransaction,
-} from '@docmost/db/types/kysely.types';
+import type { KyselyDB } from '@docmost/db/types/kysely.types';
 import { generateSlugId } from '../common/helpers';
 import { SpaceRole, UserRole } from '../common/helpers/types/permission';
 import { TransformHttpResponseInterceptor } from '../common/interceptors/http-response.interceptor';
@@ -26,7 +25,6 @@ import { TokenService } from '../core/auth/services/token.service';
 import { JwtStrategy } from '../core/auth/strategies/jwt.strategy';
 import { TokenModule } from '../core/auth/token.module';
 import { CaslModule } from '../core/casl/casl.module';
-import type { CreatePageDto } from '../core/page/dto/create-page.dto';
 import { PageAccessModule } from '../core/page/page-access/page-access.module';
 import { PageModule } from '../core/page/page.module';
 import { PageService } from '../core/page/services/page.service';
@@ -36,6 +34,7 @@ import { SessionActivityService } from '../core/session/session-activity.service
 import { ShareModule } from '../core/share/share.module';
 import { ShareService } from '../core/share/share.service';
 import { SpaceModule } from '../core/space/space.module';
+import { WatcherService } from '../core/watcher/watcher.service';
 import { WorkspaceModule } from '../core/workspace/workspace.module';
 import { WorkspaceService } from '../core/workspace/services/workspace.service';
 import { NoopAuditModule } from '../integrations/audit/audit.module';
@@ -43,40 +42,41 @@ import { EnvironmentModule } from '../integrations/environment/environment.modul
 import type { SelectPropertyOptions } from './open-base.interfaces';
 import { OpenBaseModule } from './open-base.module';
 
-class RealDbTestPageService {
-  constructor(private readonly pageRepo: PageRepo) {}
-
-  async create(
-    userId: string,
-    workspaceId: string,
-    dto: CreatePageDto,
-    trx?: KyselyTransaction,
-    isBase: boolean = false,
-  ) {
-    return this.pageRepo.insertPage(
-      {
-        slugId: generateSlugId(),
-        title: dto.title ?? '',
-        position: generateJitteredKeyBetween(null, null),
-        icon: dto.icon,
-        parentPageId: dto.parentPageId,
-        spaceId: dto.spaceId,
-        creatorId: userId,
-        workspaceId,
-        lastUpdatedById: userId,
-        isBase,
-      },
-      trx,
-    );
-  }
-}
-
 @Module({
   providers: [
     {
       provide: PageService,
-      inject: [PageRepo],
-      useFactory: (pageRepo: PageRepo) => new RealDbTestPageService(pageRepo),
+      inject: [
+        PageRepo,
+        KYSELY_MODULE_CONNECTION_TOKEN(),
+        EventEmitter2,
+        WatcherRepo,
+        SpaceMemberRepo,
+      ],
+      useFactory: (
+        pageRepo: PageRepo,
+        db: KyselyDB,
+        eventEmitter: EventEmitter2,
+        watcherRepo: WatcherRepo,
+        spaceMemberRepo: SpaceMemberRepo,
+      ) =>
+        new PageService(
+          pageRepo,
+          null as any,
+          null as any,
+          db,
+          null as any,
+          { add: async () => undefined } as any,
+          { add: async () => undefined } as any,
+          { add: async () => undefined } as any,
+          eventEmitter,
+          null as any,
+          new WatcherService(watcherRepo, spaceMemberRepo),
+          null as any,
+          null as any,
+          null as any,
+          null as any,
+        ),
     },
   ],
   exports: [PageService],
@@ -84,7 +84,14 @@ class RealDbTestPageService {
 class TestPageModule {}
 
 @Module({
-  providers: [{ provide: ShareService, useValue: {} }],
+  providers: [
+    {
+      provide: ShareService,
+      useValue: {
+        isSharingAllowed: async () => true,
+      },
+    },
+  ],
   exports: [ShareService],
 })
 class TestShareModule {}
@@ -248,6 +255,10 @@ describe('OpenBaseModule PostgreSQL Integration (Real Kysely SQL)', () => {
   afterAll(async () => {
     if (db) {
       try {
+        await db
+          .deleteFrom('shares')
+          .where('workspaceId', '=', workspaceId)
+          .execute();
         await db
           .deleteFrom('baseRows')
           .where('workspaceId', '=', workspaceId)
@@ -662,5 +673,555 @@ describe('OpenBaseModule PostgreSQL Integration (Real Kysely SQL)', () => {
     expect(infoRes.statusCode).toBe(200);
     expect(infoRes.json().data.page.id).toBe(emptyPage.id);
     expect(infoRes.json().data.page.isBase).toBe(true);
+  });
+
+  it('executes per-row rich-text body page lifecycle in real PostgreSQL: "__" hygiene, concurrent FOR UPDATE ensure-page, coercion/delete/CSV preservation, convert guard, page-content & by-body-page, bidirectional title & hasContent sync, and deleteRows soft-delete cascade', async () => {
+    const authHeaders = {
+      cookie: `authToken=${sessionJwt}`,
+    };
+    const pageRepo = app.get(PageRepo);
+
+    // 1. Create a fresh Base
+    const createBaseRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/create',
+      headers: authHeaders,
+      payload: {
+        spaceId,
+        title: 'Engineering RFC Tracker',
+      },
+    });
+    expect(createBaseRes.statusCode).toBe(200);
+    const base = createBaseRes.json().data;
+    const basePageId: string = base.id;
+    const titleProp = base.properties.find((p: any) => p.isPrimary);
+    const notesProp = base.properties.find((p: any) => p.name === 'Notes');
+
+    // Add a text column "Estimate" (to coerce to number) and a formula column "Heading"
+    const estPropRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/properties/create',
+      headers: authHeaders,
+      payload: { pageId: basePageId, name: 'Estimate', type: 'text' },
+    });
+    expect(estPropRes.statusCode).toBe(200);
+    const estPropId: string = estPropRes.json().data.property.id;
+
+    const formulaPropRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/properties/create',
+      headers: authHeaders,
+      payload: {
+        pageId: basePageId,
+        name: 'Heading',
+        type: 'formula',
+        typeOptions: { expression: 'concat("RFC: ", prop("Title"))' },
+      },
+    });
+    expect(formulaPropRes.statusCode).toBe(200);
+    const formulaPropId: string = formulaPropRes.json().data.property.id;
+
+    // 2. Reject reserved "__" keys on client rows/create, rows/update-cells, and rows/move
+    const badCreateRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/create',
+      headers: authHeaders,
+      payload: {
+        pageId: basePageId,
+        cells: {
+          [titleProp.id]: 'Sneaky Row',
+          __pageId: randomUUID(),
+        },
+      },
+    });
+    expect(badCreateRes.statusCode).toBe(400);
+
+    // Create a valid row
+    const rowRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/create',
+      headers: authHeaders,
+      payload: {
+        pageId: basePageId,
+        cells: {
+          [titleProp.id]: 'Per-Row Rich-Text Pages',
+          [notesProp.id]: 'Temporary scratch column',
+          [estPropId]: '42',
+        },
+      },
+    });
+    expect(rowRes.statusCode).toBe(200);
+    const rowId: string = rowRes.json().data.row.id;
+    expect(rowRes.json().data.row.bodyPage).toBeNull();
+
+    const badUpdateRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/update-cells',
+      headers: authHeaders,
+      payload: {
+        pageId: basePageId,
+        rowId,
+        cells: { __pageId: randomUUID() },
+      },
+    });
+    expect(badUpdateRes.statusCode).toBe(400);
+
+    const badMoveRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/move',
+      headers: authHeaders,
+      payload: {
+        pageId: basePageId,
+        rowId,
+        afterRowId: null,
+        groupPatch: { __secret: 'nope' },
+      },
+    });
+    expect(badMoveRes.statusCode).toBe(400);
+
+    // 3. Concurrent POST /api/bases/rows/ensure-page (FOR UPDATE row lock guarantees strictly 1 child page)
+    const [ensureA, ensureB] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/bases/rows/ensure-page',
+        headers: authHeaders,
+        payload: { pageId: basePageId, rowId },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/bases/rows/ensure-page',
+        headers: authHeaders,
+        payload: { pageId: basePageId, rowId },
+      }),
+    ]);
+    expect(ensureA.statusCode).toBe(200);
+    expect(ensureB.statusCode).toBe(200);
+    const dataA = ensureA.json().data;
+    const dataB = ensureB.json().data;
+    expect(dataA.page.id).toBe(dataB.page.id);
+    expect([dataA.created, dataB.created].sort()).toEqual([false, true]);
+
+    const bodyPageId: string = dataA.page.id;
+    const bodyPageSlugId: string = dataA.page.slugId;
+
+    const childPagesInDb = await db
+      .selectFrom('pages')
+      .selectAll()
+      .where('parentPageId', '=', basePageId)
+      .where('deletedAt', 'is', null)
+      .execute();
+    expect(childPagesInDb).toHaveLength(1);
+    expect(childPagesInDb[0].id).toBe(bodyPageId);
+    expect(childPagesInDb[0].isBase).toBe(false);
+    expect(childPagesInDb[0].spaceId).toBe(spaceId);
+    expect(childPagesInDb[0].workspaceId).toBe(workspaceId);
+    expect(childPagesInDb[0].title).toBe('Per-Row Rich-Text Pages');
+
+    // 4. Reject converting a row body page into a Base via POST /api/bases/convert
+    const convertBodyPageRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/convert',
+      headers: authHeaders,
+      payload: { pageId: bodyPageId, template: 'table' },
+    });
+    expect(convertBodyPageRes.statusCode).toBe(400);
+    expect(convertBodyPageRes.json().message).toContain(
+      'Cannot convert a base row body page into a base',
+    );
+
+    // 5. Preserve cells["__pageId"] across column type coercion, property deletion, queryRows, and CSV export
+    const coerceEstRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/properties/update',
+      headers: authHeaders,
+      payload: {
+        pageId: basePageId,
+        propertyId: estPropId,
+        type: 'number',
+      },
+    });
+    expect(coerceEstRes.statusCode).toBe(200);
+
+    const deleteNotesRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/properties/delete',
+      headers: authHeaders,
+      payload: {
+        pageId: basePageId,
+        propertyId: notesProp.id,
+      },
+    });
+    expect(deleteNotesRes.statusCode).toBe(200);
+
+    const queryAfterSchemaMutations = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/query',
+      headers: authHeaders,
+      payload: { pageId: basePageId, rowId },
+    });
+    expect(queryAfterSchemaMutations.statusCode).toBe(200);
+    const queriedRow = queryAfterSchemaMutations.json().data.rows[0];
+    expect(queriedRow.cells.__pageId).toBe(bodyPageId);
+    expect(queriedRow.cells[estPropId]).toBe(42);
+    expect(queriedRow.cells[notesProp.id]).toBeUndefined();
+    expect(queriedRow.bodyPage).toEqual({
+      id: bodyPageId,
+      slugId: bodyPageSlugId,
+      hasContent: false,
+    });
+
+    const csvRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/export-csv',
+      headers: authHeaders,
+      payload: { pageId: basePageId },
+    });
+    expect(csvRes.statusCode).toBe(200);
+    expect(csvRes.body).not.toContain(bodyPageId);
+    expect(csvRes.body).not.toContain('__pageId');
+
+    // 6. Bidirectional title sync & hasContent flag transition
+    // 6a. Row Title update -> updates child pages.title in PostgreSQL
+    const renameFromRowRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/update-cells',
+      headers: authHeaders,
+      payload: {
+        pageId: basePageId,
+        rowId,
+        cells: { [titleProp.id]: 'Synced Title From Grid' },
+      },
+    });
+    expect(renameFromRowRes.statusCode).toBe(200);
+    const updatedChildPage1 = await db
+      .selectFrom('pages')
+      .select(['title'])
+      .where('id', '=', bodyPageId)
+      .executeTakeFirstOrThrow();
+    expect(updatedChildPage1.title).toBe('Synced Title From Grid');
+
+    // 6b. Child page title & body content update (without workspaceId in updatePageData, matching PageService.update / Hocuspocus) -> updates base_rows.cells[titleProp.id] & sets hasContent = true
+    await pageRepo.updatePage(
+      {
+        title: 'Synced Title From Full Page',
+        textContent: 'Rich text specification body paragraph.',
+        content: {
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                {
+                  type: 'text',
+                  text: 'Rich text specification body paragraph.',
+                },
+              ],
+            },
+          ],
+        } as any,
+      },
+      bodyPageId,
+    );
+
+    // Allow async @OnEvent(EventName.PAGE_UPDATED) handler to settle
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const queryAfterPageEdit = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/query',
+      headers: authHeaders,
+      payload: { pageId: basePageId, rowId },
+    });
+    expect(queryAfterPageEdit.statusCode).toBe(200);
+    const syncedRow = queryAfterPageEdit.json().data.rows[0];
+    expect(syncedRow.cells[titleProp.id]).toBe('Synced Title From Full Page');
+    expect(syncedRow.computedCells[formulaPropId]).toBe(
+      'RFC: Synced Title From Full Page',
+    );
+    expect(syncedRow.bodyPage).toEqual({
+      id: bodyPageId,
+      slugId: bodyPageSlugId,
+      hasContent: true,
+    });
+
+    // 7. POST /api/bases/rows/page-content & POST /api/bases/rows/by-body-page (authenticated + public share)
+    const contentRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/page-content',
+      headers: authHeaders,
+      payload: { pageId: basePageId, rowId },
+    });
+    expect(contentRes.statusCode).toBe(200);
+    expect(contentRes.json().data.page).toEqual(
+      expect.objectContaining({
+        id: bodyPageId,
+        slugId: bodyPageSlugId,
+        title: 'Synced Title From Full Page',
+        hasContent: true,
+        canOpenFullPage: true,
+      }),
+    );
+
+    const byBodyRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/by-body-page',
+      headers: authHeaders,
+      payload: { bodyPageId: bodyPageSlugId },
+    });
+    expect(byBodyRes.statusCode).toBe(200);
+    expect(byBodyRes.json().data.found).toBe(true);
+    expect(byBodyRes.json().data.basePage.id).toBe(basePageId);
+    expect(byBodyRes.json().data.row.id).toBe(rowId);
+    expect(byBodyRes.json().data.row.computedCells[formulaPropId]).toBe(
+      'RFC: Synced Title From Full Page',
+    );
+    expect(byBodyRes.json().data.permissions.canEdit).toBe(true);
+
+    // Ordinary unlinked subpage under the Base returns { found: false }
+    const ordinarySubpage = await db
+      .insertInto('pages')
+      .values({
+        slugId: generateSlugId(),
+        title: 'Unlinked Child Page',
+        position: generateJitteredKeyBetween('a0', null),
+        parentPageId: basePageId,
+        spaceId,
+        creatorId: userId,
+        lastUpdatedById: userId,
+        workspaceId,
+        isBase: false,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    const unlinkedByBodyRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/by-body-page',
+      headers: authHeaders,
+      payload: { bodyPageId: ordinarySubpage.id },
+    });
+    expect(unlinkedByBodyRes.statusCode).toBe(200);
+    expect(unlinkedByBodyRes.json().data).toEqual({ found: false });
+
+    // Single-page public share (includeSubPages: false) vs subtree public share (includeSubPages: true)
+    const singleShareKey = `shr-single-${randomUUID().slice(0, 8)}`;
+    await db
+      .insertInto('shares')
+      .values({
+        key: singleShareKey,
+        pageId: basePageId,
+        includeSubPages: false,
+        searchIndexing: false,
+        creatorId: userId,
+        spaceId,
+        workspaceId,
+      })
+      .execute();
+
+    const pubSingleContentRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/page-content',
+      payload: { pageId: basePageId, rowId, shareId: singleShareKey },
+    });
+    expect(pubSingleContentRes.statusCode).toBe(200);
+    expect(pubSingleContentRes.json().data.page.canOpenFullPage).toBe(false);
+
+    const subtreeShareKey = `shr-tree-${randomUUID().slice(0, 8)}`;
+    await db
+      .insertInto('shares')
+      .values({
+        key: subtreeShareKey,
+        pageId: basePageId,
+        includeSubPages: true,
+        searchIndexing: false,
+        creatorId: userId,
+        spaceId,
+        workspaceId,
+      })
+      .execute();
+
+    const pubTreeByBodyRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/by-body-page',
+      payload: { bodyPageId, shareId: subtreeShareKey },
+    });
+    expect(pubTreeByBodyRes.statusCode).toBe(200);
+    expect(pubTreeByBodyRes.json().data.found).toBe(true);
+    expect(pubTreeByBodyRes.json().data.permissions.canEdit).toBe(false);
+    for (const member of pubTreeByBodyRes.json().data.workspaceMembers) {
+      expect(member.email).toBeUndefined();
+    }
+
+    // 7b. Adding a page_access restriction on the child body page hides it from public share queries, page-content, and by-body-page
+    await db
+      .insertInto('pageAccess')
+      .values({
+        pageId: bodyPageId,
+        accessLevel: 'private',
+        spaceId,
+        workspaceId,
+        creatorId: userId,
+      })
+      .execute();
+
+    const restrictedPubQuery = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/query',
+      payload: { pageId: basePageId, rowId, shareId: subtreeShareKey },
+    });
+    expect(restrictedPubQuery.statusCode).toBe(200);
+    expect(restrictedPubQuery.json().data.rows[0].bodyPage).toBeNull();
+
+    const restrictedPubContent = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/page-content',
+      payload: { pageId: basePageId, rowId, shareId: subtreeShareKey },
+    });
+    expect(restrictedPubContent.statusCode).toBe(200);
+    expect(restrictedPubContent.json().data.page).toBeNull();
+
+    const restrictedPubByBody = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/by-body-page',
+      payload: { bodyPageId, shareId: subtreeShareKey },
+    });
+    expect(restrictedPubByBody.statusCode).toBe(200);
+    expect(restrictedPubByBody.json().data).toEqual({ found: false });
+
+    await db
+      .deleteFrom('pageAccess')
+      .where('pageId', '=', bodyPageId)
+      .execute();
+
+    // 7c. Direct trash of child page sets row.bodyPage = null, and subsequent ensure-page lazily creates a fresh replacement child page
+    await pageRepo.removePage(bodyPageId, userId, workspaceId);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const queryAfterDirectTrash = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/query',
+      headers: authHeaders,
+      payload: { pageId: basePageId, rowId },
+    });
+    expect(queryAfterDirectTrash.statusCode).toBe(200);
+    expect(queryAfterDirectTrash.json().data.rows[0].bodyPage).toBeNull();
+
+    const reEnsureRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/ensure-page',
+      headers: authHeaders,
+      payload: { pageId: basePageId, rowId },
+    });
+    expect(reEnsureRes.statusCode).toBe(200);
+    expect(reEnsureRes.json().data.created).toBe(true);
+    const replacementBodyPageId: string = reEnsureRes.json().data.page.id;
+    expect(replacementBodyPageId).not.toBe(bodyPageId);
+
+    // 8. deleteRows cascades soft-delete (deleted_at IS NOT NULL) to linked child pages row
+    const deleteRowRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/delete',
+      headers: authHeaders,
+      payload: { pageId: basePageId, rowIds: [rowId] },
+    });
+    expect(deleteRowRes.statusCode).toBe(200);
+    expect(deleteRowRes.json().data.deletedRowIds).toEqual([rowId]);
+
+    const trashedChildPage = await db
+      .selectFrom('pages')
+      .select(['id', 'deletedAt'])
+      .where('id', '=', replacementBodyPageId)
+      .executeTakeFirstOrThrow();
+    expect(trashedChildPage.deletedAt).not.toBeNull();
+
+    // Unlinked child subpage under the Base was NOT touched by deleteRows
+    const untouchedOrdinarySubpage = await db
+      .selectFrom('pages')
+      .select(['id', 'deletedAt'])
+      .where('id', '=', ordinarySubpage.id)
+      .executeTakeFirstOrThrow();
+    expect(untouchedOrdinarySubpage.deletedAt).toBeNull();
+
+    // Clean up test shares
+    await db
+      .deleteFrom('shares')
+      .where('workspaceId', '=', workspaceId)
+      .execute();
+  });
+
+  it('resolves 18 parallel POST /api/bases/rows/ensure-page requests on the same unlinked row via real PageService.create without connection pool deadlock', async () => {
+    const authHeaders = { cookie: `authToken=${sessionJwt}` };
+
+    const createBaseRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/create',
+      headers: authHeaders,
+      payload: {
+        spaceId,
+        title: 'Concurrency Pool Exhaustion Base',
+      },
+    });
+    expect(createBaseRes.statusCode).toBe(200);
+    const createdBase = createBaseRes.json().data;
+    const basePageId: string = createdBase.id;
+    const titleProp = createdBase.properties.find((p: any) => p.isPrimary);
+
+    const createRowRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/create',
+      headers: authHeaders,
+      payload: {
+        pageId: basePageId,
+        cells: { [titleProp.id]: 'High Concurrency Row' },
+      },
+    });
+    expect(createRowRes.statusCode).toBe(200);
+    const rowId: string = createRowRes.json().data.row.id;
+
+    // 18 concurrent callers exceeds the default DATABASE_MAX_POOL (10), proving
+    // PageService.create executes every SQL query strictly on the caller's trx!
+    const concurrency = 18;
+    let deadlockTimer: NodeJS.Timeout | undefined;
+    const responses = await Promise.race([
+      Promise.all(
+        Array.from({ length: concurrency }, () =>
+          app.inject({
+            method: 'POST',
+            url: '/api/bases/rows/ensure-page',
+            headers: authHeaders,
+            payload: { pageId: basePageId, rowId },
+          }),
+        ),
+      ),
+      new Promise<never>((_, reject) => {
+        deadlockTimer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                'Timed out waiting for parallel ensure-page calls (connection pool deadlock in PageService.create)',
+              ),
+            ),
+          4000,
+        );
+      }),
+    ]).finally(() => {
+      if (deadlockTimer) clearTimeout(deadlockTimer);
+    });
+
+    expect(responses).toHaveLength(concurrency);
+    for (const res of responses) {
+      expect(res.statusCode).toBe(200);
+    }
+
+    const payloads = responses.map((r) => r.json().data);
+    const createdTrueCount = payloads.filter((p) => p.created === true).length;
+    const createdFalseCount = payloads.filter(
+      (p) => p.created === false,
+    ).length;
+    expect(createdTrueCount).toBe(1);
+    expect(createdFalseCount).toBe(concurrency - 1);
+
+    const distinctBodyPageIds = new Set(payloads.map((p) => p.page.id));
+    expect(distinctBodyPageIds.size).toBe(1);
   });
 });

@@ -16,7 +16,7 @@ import { IconAlertTriangle, IconFileOff } from "@tabler/icons-react";
 import { Button } from "@mantine/core";
 import { Link } from "react-router-dom";
 import { ErrorBoundary } from "react-error-boundary";
-import { BaseView } from "@/open-base";
+import { BaseRowPageHeader, BaseView } from "@/open-base";
 import { useHasFeature } from "@/ee/hooks/use-feature";
 import { Feature } from "@/ee/features";
 import { getPageTitle } from "@/features/page/page.utils";
@@ -184,6 +184,14 @@ function PageContent({ pageSlug }: { pageSlug: string | undefined }) {
         />
 
         <MemoizedPageHeader readOnly={!canEdit} />
+
+        {!page.isBase && Boolean(page.parentPageId) && (
+          <BaseRowPageHeader
+            bodyPageId={page.id}
+            editable={hasBases && canEdit}
+            variant="app"
+          />
+        )}
 
         <MemoizedFullEditor
           key={page.id}

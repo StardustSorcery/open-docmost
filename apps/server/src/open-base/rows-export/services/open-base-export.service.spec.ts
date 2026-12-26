@@ -421,4 +421,56 @@ describe('OpenBaseExportService', () => {
       '"1,234,567.8",-€42.50,15/06/2026 2:05 PM,"Jun 15, 2026",CHF 99.90,https://docmost.com',
     ]);
   });
+
+  it('ignores cells["__pageId"] and reserved "__*" keys in row.cells during CSV export', async () => {
+    const linkedBodyUuid = '01950000-0000-7000-8000-000000000777';
+    rowsService.queryAllMatchingRowsForExport.mockResolvedValueOnce({
+      page: makeBasePage('Clean Export'),
+      properties: [
+        makeProp({
+          id: 'prp_title',
+          name: 'Title',
+          type: 'text',
+          isPrimary: true,
+        }),
+      ],
+      view: null,
+      rows: [
+        {
+          id: 'row-linked',
+          pageId: BASE_PAGE_ID,
+          position: 'a0',
+          workspaceId: WORKSPACE_ID,
+          creatorId: null,
+          lastUpdatedById: null,
+          bodyPage: {
+            id: linkedBodyUuid,
+            slugId: 'bodypage01',
+            hasContent: true,
+          },
+          createdAt: NOW_ISO,
+          updatedAt: NOW_ISO,
+          cells: {
+            prp_title: 'Linked Task',
+            __pageId: linkedBodyUuid,
+            __meta: 'internal-only',
+          },
+          computedCells: {},
+        },
+      ],
+      usersById: new Map(),
+      pageTitlesById: new Map(),
+      relationTitles: {},
+    });
+
+    const res = await exportService.exportCsv(
+      { pageId: BASE_PAGE_ID },
+      makeWorkspace(),
+      makeUser(),
+    );
+
+    expect(res.csv).toBe('Title\r\nLinked Task');
+    expect(res.csv).not.toContain(linkedBodyUuid);
+    expect(res.csv).not.toContain('__pageId');
+  });
 });

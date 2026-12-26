@@ -737,5 +737,36 @@ describe('OpenBaseFormulaService (Clean-Room Formula Engine)', () => {
         '#SYNTAX!',
       );
     });
+
+    it('ignores reserved "__pageId" metadata keys in row.cells and rejects prop("__pageId") with #REF!', () => {
+      const props: IBaseProperty[] = [
+        makeProperty({
+          id: 'prpTitle',
+          name: 'Title',
+          type: 'text',
+          isPrimary: true,
+        }),
+        makeProperty({
+          id: 'prpLabel',
+          name: 'Label',
+          type: 'formula',
+          typeOptions: { expression: 'upper(prop("Title"))' },
+        }),
+      ];
+      const row = makeRow({
+        cells: {
+          prpTitle: 'Spec Row',
+          __pageId: '01950000-0000-7000-8000-000000000888',
+        },
+      });
+
+      expect(service.evaluateRowFormulas(props, row)).toEqual({
+        prpLabel: 'SPEC ROW',
+      });
+      expectFormulaError(
+        service.evaluateExpression('prop("__pageId")', props, row),
+        '#REF!',
+      );
+    });
   });
 });

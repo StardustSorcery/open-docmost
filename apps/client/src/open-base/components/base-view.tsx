@@ -8,7 +8,11 @@ import React, {
 import { Button, Group, Stack, Text } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
-import { useInRouterContext, useSearchParams } from "react-router-dom";
+import {
+  useInRouterContext,
+  useLocation,
+  useSearchParams,
+} from "react-router-dom";
 import {
   useOpenBaseController,
   type BaseCellPatchValue,
@@ -43,19 +47,38 @@ import classes from "./base-view.module.css";
 function RouterRowParamBridge({
   openRowId,
   hasInitialRowProp,
+  suppressUrlSyncRef,
   onUrlRowIdChange,
 }: {
   openRowId: string | null;
   hasInitialRowProp: boolean;
+  suppressUrlSyncRef: React.MutableRefObject<boolean>;
   onUrlRowIdChange: (rowId: string | null) => void;
 }) {
+  const { pathname } = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlRowId = searchParams.get("row");
   const initializedRef = useRef(false);
+  const prevPathnameRef = useRef<string>(pathname);
   const prevOpenRowIdRef = useRef<string | null>(openRowId);
   const prevUrlRowIdRef = useRef<string | null>(urlRowId);
 
   useEffect(() => {
+    if (suppressUrlSyncRef.current) {
+      suppressUrlSyncRef.current = false;
+      prevPathnameRef.current = pathname;
+      prevOpenRowIdRef.current = openRowId;
+      prevUrlRowIdRef.current = urlRowId;
+      return;
+    }
+
+    if (pathname !== prevPathnameRef.current) {
+      prevPathnameRef.current = pathname;
+      prevOpenRowIdRef.current = openRowId;
+      prevUrlRowIdRef.current = urlRowId;
+      return;
+    }
+
     if (!initializedRef.current) {
       initializedRef.current = true;
       if (hasInitialRowProp && openRowId && openRowId !== urlRowId) {
@@ -106,9 +129,11 @@ function RouterRowParamBridge({
       onUrlRowIdChange(urlRowId);
     }
   }, [
+    pathname,
     openRowId,
     urlRowId,
     hasInitialRowProp,
+    suppressUrlSyncRef,
     onUrlRowIdChange,
     setSearchParams,
   ]);
@@ -139,6 +164,7 @@ export function BaseView({
     externalController,
   );
 
+  const suppressRowUrlSyncRef = useRef(false);
   const [openRowId, setOpenRowId] = useState<string | null>(() => {
     if (initialRowId) return initialRowId;
     if (!embedded && typeof window !== "undefined") {
@@ -471,6 +497,7 @@ export function BaseView({
         <RouterRowParamBridge
           openRowId={openRowId}
           hasInitialRowProp={Boolean(initialRowId)}
+          suppressUrlSyncRef={suppressRowUrlSyncRef}
           onUrlRowIdChange={setOpenRowId}
         />
       )}
@@ -614,6 +641,8 @@ export function BaseView({
       <BaseRowDetailDrawer
         row={activeRow}
         opened={Boolean(activeRow)}
+        spaceSlug={base.page.spaceSlug}
+        publicContext={publicContext}
         orderedProperties={orderedAll}
         primaryProperty={primaryProperty}
         editable={isEditable}
@@ -623,6 +652,10 @@ export function BaseView({
         allRows={controller.rows}
         presencePeers={controller.presencePeers}
         onClose={() => setOpenRowId(null)}
+        onBeforeNavigateFullPage={() => {
+          suppressRowUrlSyncRef.current = true;
+          setOpenRowId(null);
+        }}
         onUpdateCell={handleUpdateCell}
         onCreateOption={handleCreateChoiceOption}
         onDeleteRow={async (rowId) => {
@@ -634,6 +667,8 @@ export function BaseView({
           controller.broadcastPresence(rowId, propId)
         }
         onBlurCell={() => controller.broadcastPresence(null, null)}
+        ensureRowBodyPage={controller.ensureRowBodyPage}
+        getRowBodyPageContent={controller.getRowBodyPageContent}
       />
     </div>
   );

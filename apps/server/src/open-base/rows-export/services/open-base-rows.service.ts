@@ -1,14 +1,25 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { generateJitteredKeyBetween } from 'fractional-indexing-jittered';
+import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
+import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import type { Page, User, Workspace } from '@docmost/db/types/entity.types';
 import type { KyselyTransaction } from '@docmost/db/types/kysely.types';
+import { EventName } from '../../../common/events/event.contants';
+import type { CreatePageDto } from '../../../core/page/dto/create-page.dto';
+import { PageAccessService } from '../../../core/page/page-access/page-access.service';
+import { PageService } from '../../../core/page/services/page.service';
 import {
   BASE_COMPUTED_PROPERTY_TYPES,
+  BASE_ROW_PAGE_ID_CELL_KEY,
   BaseCellPatchMap,
   BaseCellsMap,
   BaseComputedCellsMap,
@@ -20,14 +31,24 @@ import {
   BaseSortRule,
   CreateBaseRowRequest,
   DeleteBaseRowsRequest,
+  EnsureBaseRowPageRequest,
   FormulaErrorValue,
   FormulaEvalContext,
   FormulaEvaluatedValue,
+  GetBaseRowByBodyPageRequest,
+  GetBaseRowPageContentRequest,
+  IBasePageMetadata,
+  IBasePermissions,
   IBaseProperty,
   IBaseRelationRowSummary,
   IBaseRow,
+  IBaseRowBodyPageIndicator,
+  IBaseRowBodyPageSummary,
+  IBaseRowByBodyPageResponse,
+  IBaseRowEnsurePageResponse,
   IBaseRowGroupSummary,
   IBaseRowMutationResponse,
+  IBaseRowPageContentResponse,
   IBaseRowsDeleteResponse,
   IBaseRowsQueryResponse,
   IBaseUserSummary,
@@ -36,6 +57,7 @@ import {
   IOpenBaseCellCoercer,
   IOpenBaseFormulaEngine,
   IOpenBaseRealtimePublisher,
+  isReservedBaseCellKey,
   MoveBaseRowRequest,
   OPEN_BASE_ACCESS_SERVICE,
   OPEN_BASE_CELL_COERCER,
@@ -43,6 +65,7 @@ import {
   OPEN_BASE_REALTIME_PUBLISHER,
   QueryBaseRowsRequest,
   RelationPropertyOptions,
+  ResolvedBaseAccess,
   SelectPropertyOptions,
   StatusPropertyOptions,
   UpdateBaseRowCellsRequest,
@@ -63,6 +86,66 @@ function isFormulaError(val: unknown): val is FormulaErrorValue {
     val !== null &&
     (val as FormulaErrorValue).__formulaError === true
   );
+}
+
+function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_REGEX.test(value);
+}
+
+/**
+ * Deterministic predicate checking whether a linked row body page contains
+ * non-empty plain text or meaningful ProseMirror block content (`spec-open-base.md` §2.2.3).
+ */
+export function computeBodyPageHasContent(
+  textContent: string | null | undefined,
+  content: unknown,
+): boolean {
+  if (typeof textContent === 'string' && textContent.trim().length > 0) {
+    return true;
+  }
+  if (!content || typeof content !== 'object' || Array.isArray(content)) {
+    return false;
+  }
+  const topContent = (content as Record<string, unknown>).content;
+  if (!Array.isArray(topContent) || topContent.length === 0) {
+    return false;
+  }
+  if (topContent.length > 1) {
+    return true;
+  }
+  const firstBlock = topContent[0];
+  if (
+    !firstBlock ||
+    typeof firstBlock !== 'object' ||
+    Array.isArray(firstBlock)
+  ) {
+    return false;
+  }
+  const blockRec = firstBlock as Record<string, unknown>;
+  const blockType =
+    typeof blockRec.type === 'string' ? blockRec.type : 'paragraph';
+  if (blockType !== 'paragraph' && blockType !== 'heading') {
+    return true;
+  }
+  const innerContent = blockRec.content;
+  if (!Array.isArray(innerContent) || innerContent.length === 0) {
+    return false;
+  }
+  return innerContent.some((child) => {
+    if (!child || typeof child !== 'object') {
+      return false;
+    }
+    const childRec = child as Record<string, unknown>;
+    if (childRec.type === 'text') {
+      return (
+        typeof childRec.text === 'string' && childRec.text.trim().length > 0
+      );
+    }
+    if (childRec.type === 'hardBreak') {
+      return false;
+    }
+    return typeof childRec.type === 'string';
+  });
 }
 
 function toIsoString(val: Date | string): string {
@@ -170,6 +253,8 @@ interface PendingSideEffectEvent {
 
 @Injectable()
 export class OpenBaseRowsService {
+  private readonly logger = new Logger(OpenBaseRowsService.name);
+
   constructor(
     private readonly repo: OpenBaseRowsRepo,
     @Inject(OPEN_BASE_ACCESS_SERVICE)
@@ -180,6 +265,11 @@ export class OpenBaseRowsService {
     private readonly cellCoercer: IOpenBaseCellCoercer,
     @Inject(OPEN_BASE_REALTIME_PUBLISHER)
     private readonly realtimePublisher: IOpenBaseRealtimePublisher,
+    @Optional() private readonly pageService?: PageService,
+    @Optional() private readonly pageRepo?: PageRepo,
+    @Optional() private readonly pageAccessService?: PageAccessService,
+    @Optional() private readonly pagePermissionRepo?: PagePermissionRepo,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   async queryRows(
@@ -252,16 +342,33 @@ export class OpenBaseRowsService {
       });
 
       if (sqlResult) {
+        const { records: reconciledSqlRows, indicatorsByRowId } =
+          await this.resolveBodyPagesAndReconcileRows({
+            workspace,
+            basePage: page,
+            user,
+            isPublicAccess: access.isPublicAccess,
+            baseHasRestriction: access.hasRestriction,
+            properties,
+            records: sqlResult.rows,
+            reconcileTitles: true,
+          });
         const entityCtx = await this.resolveEntityContextForRows(
           workspace,
           user,
           publicAccess,
           properties,
-          sqlResult.rows,
+          reconciledSqlRows,
         );
         const evalCtx = this.buildFormulaEvalContext(entityCtx);
-        const hydratedRows = sqlResult.rows.map((rec) =>
-          this.hydrateRow(rec, properties, entityCtx, evalCtx),
+        const hydratedRows = reconciledSqlRows.map((rec) =>
+          this.hydrateRow(
+            rec,
+            properties,
+            entityCtx,
+            evalCtx,
+            indicatorsByRowId.get(rec.id) ?? null,
+          ),
         );
         const hasMore = offset + hydratedRows.length < sqlResult.totalCount;
         return {
@@ -278,9 +385,20 @@ export class OpenBaseRowsService {
       }
     }
 
-    const allRecords = await this.repo.findAllAliveRowsForPage(page.id, {
+    const rawRecords = await this.repo.findAllAliveRowsForPage(page.id, {
       rowId: dto.rowId,
     });
+    const { records: allRecords, indicatorsByRowId } =
+      await this.resolveBodyPagesAndReconcileRows({
+        workspace,
+        basePage: page,
+        user,
+        isPublicAccess: access.isPublicAccess,
+        baseHasRestriction: access.hasRestriction,
+        properties,
+        records: rawRecords,
+        reconcileTitles: true,
+      });
     const entityCtx = await this.resolveEntityContextForRows(
       workspace,
       user,
@@ -319,7 +437,12 @@ export class OpenBaseRowsService {
     const totalCount = sorted.length;
     const pagedSlice = sorted.slice(offset, offset + limit);
     const rows = pagedSlice.map(({ record, computedCells }) =>
-      this.buildBaseRowResponse(record, computedCells, entityCtx),
+      this.buildBaseRowResponse(
+        record,
+        computedCells,
+        entityCtx,
+        indicatorsByRowId.get(record.id) ?? null,
+      ),
     );
 
     const pageRelationTitles = this.pickRelationTitlesForRows(
@@ -369,13 +492,24 @@ export class OpenBaseRowsService {
     );
     const page = access.page;
 
-    const [properties, view, allRecords] = await Promise.all([
+    const [properties, view, rawRecords] = await Promise.all([
       this.repo.findAlivePropertiesByPageId(page.id),
       params.viewId
         ? this.repo.findViewById(page.id, params.viewId)
         : Promise.resolve(null),
       this.repo.findAllAliveRowsForPage(page.id),
     ]);
+    const { records: allRecords, indicatorsByRowId } =
+      await this.resolveBodyPagesAndReconcileRows({
+        workspace,
+        basePage: page,
+        user,
+        isPublicAccess: access.isPublicAccess,
+        baseHasRestriction: access.hasRestriction,
+        properties,
+        records: rawRecords,
+        reconcileTitles: true,
+      });
     const propertiesById = new Map(properties.map((p) => [p.id, p]));
 
     const effectiveFilters =
@@ -422,7 +556,12 @@ export class OpenBaseRowsService {
     );
 
     const rows = sorted.map(({ record, computedCells }) =>
-      this.buildBaseRowResponse(record, computedCells, entityCtx),
+      this.buildBaseRowResponse(
+        record,
+        computedCells,
+        entityCtx,
+        indicatorsByRowId.get(record.id) ?? null,
+      ),
     );
 
     return {
@@ -514,7 +653,13 @@ export class OpenBaseRowsService {
       [createdRecord],
     );
     const evalCtx = this.buildFormulaEvalContext(entityCtx);
-    const row = this.hydrateRow(createdRecord, properties, entityCtx, evalCtx);
+    const row = this.hydrateRow(
+      createdRecord,
+      properties,
+      entityCtx,
+      evalCtx,
+      null,
+    );
 
     this.realtimePublisher.publishBaseEvent({
       event: 'base:row:created',
@@ -533,7 +678,7 @@ export class OpenBaseRowsService {
     workspace: Workspace,
     user: User,
   ): Promise<IBaseRowMutationResponse> {
-    const { page } = await this.accessService.requireEditAccess(
+    const { page, hasRestriction } = await this.accessService.requireEditAccess(
       dto.pageId,
       workspace,
       user,
@@ -545,8 +690,10 @@ export class OpenBaseRowsService {
       propertiesById,
       dto.cells,
     );
+    const primaryProp = properties.find((p) => p.isPrimary) ?? null;
 
     const sideEffects: PendingSideEffectEvent[] = [];
+    let syncedBodyPageId: string | null = null;
 
     const updatedRecord = await this.repo.runInTransaction(async (trx) => {
       const existing = await this.repo.findAliveRowById(
@@ -589,18 +736,50 @@ export class OpenBaseRowsService {
         trx,
       });
 
+      syncedBodyPageId = await this.syncLinkedBodyPageTitleInTx({
+        workspaceId: workspace.id,
+        basePageId: page.id,
+        primaryProp,
+        patchedMap: normalizedPatches,
+        updatedRow: patched,
+        userId: user.id,
+        trx,
+      });
+
       return patched;
     });
 
-    const entityCtx = await this.resolveEntityContextForRows(
-      workspace,
-      user,
-      undefined,
-      properties,
-      [updatedRecord],
-    );
+    if (syncedBodyPageId) {
+      this.eventEmitter?.emit(EventName.PAGE_UPDATED, {
+        pageIds: [syncedBodyPageId],
+        workspaceId: workspace.id,
+        _syncedFromBaseRowId: updatedRecord.id,
+      });
+    }
+
+    const [{ indicatorsByRowId }, entityCtx] = await Promise.all([
+      this.resolveBodyPagesAndReconcileRows({
+        workspace,
+        basePage: page,
+        user,
+        isPublicAccess: false,
+        baseHasRestriction: hasRestriction,
+        properties,
+        records: [updatedRecord],
+        reconcileTitles: false,
+      }),
+      this.resolveEntityContextForRows(workspace, user, undefined, properties, [
+        updatedRecord,
+      ]),
+    ]);
     const evalCtx = this.buildFormulaEvalContext(entityCtx);
-    const row = this.hydrateRow(updatedRecord, properties, entityCtx, evalCtx);
+    const row = this.hydrateRow(
+      updatedRecord,
+      properties,
+      entityCtx,
+      evalCtx,
+      indicatorsByRowId.get(updatedRecord.id) ?? null,
+    );
 
     this.realtimePublisher.publishBaseEvent({
       event: 'base:row:updated',
@@ -630,7 +809,7 @@ export class OpenBaseRowsService {
       throw new BadRequestException('Cannot move a row relative to itself');
     }
 
-    const { page } = await this.accessService.requireEditAccess(
+    const { page, hasRestriction } = await this.accessService.requireEditAccess(
       dto.pageId,
       workspace,
       user,
@@ -641,8 +820,10 @@ export class OpenBaseRowsService {
     const normalizedGroupPatch = dto.groupPatch
       ? this.validateAndNormalizeCellPatches(propertiesById, dto.groupPatch)
       : undefined;
+    const primaryProp = properties.find((p) => p.isPrimary) ?? null;
 
     const sideEffects: PendingSideEffectEvent[] = [];
+    let syncedBodyPageId: string | null = null;
 
     const movedRecord = await this.repo.runInTransaction(async (trx) => {
       const existing = await this.repo.findAliveRowById(
@@ -707,20 +888,52 @@ export class OpenBaseRowsService {
           sideEffects,
           trx,
         });
+
+        syncedBodyPageId = await this.syncLinkedBodyPageTitleInTx({
+          workspaceId: workspace.id,
+          basePageId: page.id,
+          primaryProp,
+          patchedMap: normalizedGroupPatch,
+          updatedRow: updated,
+          userId: user.id,
+          trx,
+        });
       }
 
       return updated;
     });
 
-    const entityCtx = await this.resolveEntityContextForRows(
-      workspace,
-      user,
-      undefined,
-      properties,
-      [movedRecord],
-    );
+    if (syncedBodyPageId) {
+      this.eventEmitter?.emit(EventName.PAGE_UPDATED, {
+        pageIds: [syncedBodyPageId],
+        workspaceId: workspace.id,
+        _syncedFromBaseRowId: movedRecord.id,
+      });
+    }
+
+    const [{ indicatorsByRowId }, entityCtx] = await Promise.all([
+      this.resolveBodyPagesAndReconcileRows({
+        workspace,
+        basePage: page,
+        user,
+        isPublicAccess: false,
+        baseHasRestriction: hasRestriction,
+        properties,
+        records: [movedRecord],
+        reconcileTitles: false,
+      }),
+      this.resolveEntityContextForRows(workspace, user, undefined, properties, [
+        movedRecord,
+      ]),
+    ]);
     const evalCtx = this.buildFormulaEvalContext(entityCtx);
-    const row = this.hydrateRow(movedRecord, properties, entityCtx, evalCtx);
+    const row = this.hydrateRow(
+      movedRecord,
+      properties,
+      entityCtx,
+      evalCtx,
+      indicatorsByRowId.get(movedRecord.id) ?? null,
+    );
 
     this.realtimePublisher.publishBaseEvent({
       event: 'base:row:reordered',
@@ -772,40 +985,80 @@ export class OpenBaseRowsService {
     const properties = await this.repo.findAlivePropertiesByPageId(page.id);
     const sideEffects: PendingSideEffectEvent[] = [];
 
-    const deletedRowIds = await this.repo.runInTransaction(async (trx) => {
-      const aliveRowsToDelete = await this.repo.findAliveRowsByIds(
-        page.id,
-        targetIds,
-        trx,
-      );
-      if (aliveRowsToDelete.length === 0) {
-        return [];
-      }
-
-      const deletedIds = await this.repo.softDeleteRows(
-        {
-          pageId: page.id,
-          rowIds: aliveRowsToDelete.map((r) => r.id),
-          userId: user.id,
-        },
-        trx,
-      );
-
-      if (deletedIds.length > 0) {
-        await this.cleanupReciprocalRelationsOnDeleteInTx({
-          workspaceId: workspace.id,
-          sourcePageId: page.id,
-          properties,
-          deletedRows: aliveRowsToDelete,
-          deletedIdSet: new Set(deletedIds),
-          actorUserId: user.id,
-          sideEffects,
+    const { deletedRowIds, verifiedBodyPageIds } =
+      await this.repo.runInTransaction(async (trx) => {
+        const aliveRowsToDelete = await this.repo.findAliveRowsByIds(
+          page.id,
+          targetIds,
           trx,
-        });
-      }
+        );
+        if (aliveRowsToDelete.length === 0) {
+          return {
+            deletedRowIds: [] as string[],
+            verifiedBodyPageIds: [] as string[],
+          };
+        }
 
-      return deletedIds;
-    });
+        const deletedIds = await this.repo.softDeleteRows(
+          {
+            pageId: page.id,
+            rowIds: aliveRowsToDelete.map((r) => r.id),
+            userId: user.id,
+          },
+          trx,
+        );
+
+        const deletedIdSet = new Set(deletedIds);
+        let childBodyPageIds: string[] = [];
+
+        if (deletedIds.length > 0) {
+          await this.cleanupReciprocalRelationsOnDeleteInTx({
+            workspaceId: workspace.id,
+            sourcePageId: page.id,
+            properties,
+            deletedRows: aliveRowsToDelete,
+            deletedIdSet,
+            actorUserId: user.id,
+            sideEffects,
+            trx,
+          });
+
+          const candidateBodyIds = Array.from(
+            new Set(
+              aliveRowsToDelete
+                .filter((r) => deletedIdSet.has(r.id))
+                .map((r) => r.cells[BASE_ROW_PAGE_ID_CELL_KEY])
+                .filter(isUuid),
+            ),
+          );
+
+          if (
+            candidateBodyIds.length > 0 &&
+            typeof this.repo.findVerifiedAliveChildBodyPageIds === 'function'
+          ) {
+            childBodyPageIds =
+              await this.repo.findVerifiedAliveChildBodyPageIds(
+                {
+                  workspaceId: workspace.id,
+                  basePageId: page.id,
+                  pageIds: candidateBodyIds,
+                },
+                trx,
+              );
+          }
+        }
+
+        return {
+          deletedRowIds: deletedIds,
+          verifiedBodyPageIds: childBodyPageIds,
+        };
+      });
+
+    if (verifiedBodyPageIds.length > 0 && this.pageRepo) {
+      for (const bodyPageId of verifiedBodyPageIds) {
+        await this.pageRepo.removePage(bodyPageId, user.id, workspace.id);
+      }
+    }
 
     if (deletedRowIds.length > 0) {
       this.realtimePublisher.publishBaseEvent({
@@ -827,6 +1080,675 @@ export class OpenBaseRowsService {
     };
   }
 
+  async ensureRowPage(
+    dto: EnsureBaseRowPageRequest,
+    workspace: Workspace,
+    user: User,
+  ): Promise<IBaseRowEnsurePageResponse> {
+    if (!this.pageService) {
+      throw new BadRequestException('PageService is not available');
+    }
+
+    const { page: basePage } = await this.accessService.requireEditAccess(
+      dto.pageId,
+      workspace,
+      user,
+    );
+
+    const [properties, spaceSlug] = await Promise.all([
+      this.repo.findAlivePropertiesByPageId(basePage.id),
+      typeof this.repo.findSpaceSlugById === 'function'
+        ? this.repo.findSpaceSlugById(basePage.spaceId, workspace.id)
+        : Promise.resolve(null),
+    ]);
+    const primaryProp = properties.find((p) => p.isPrimary) ?? null;
+
+    const { bodyPageSummary, rowRecord, created } =
+      await this.repo.runInTransaction(async (trx) => {
+        const lockedRow = await this.repo.findAliveRowByIdForUpdate(
+          basePage.id,
+          dto.rowId,
+          trx,
+        );
+        if (!lockedRow) {
+          throw new NotFoundException('Row not found');
+        }
+
+        const existingPageId = lockedRow.cells[BASE_ROW_PAGE_ID_CELL_KEY];
+        if (isUuid(existingPageId)) {
+          const existingBodyPage = await this.repo.findAliveBodyPageById(
+            {
+              workspaceId: workspace.id,
+              basePageId: basePage.id,
+              bodyPageId: existingPageId,
+            },
+            trx,
+          );
+          if (existingBodyPage) {
+            const hasContent = computeBodyPageHasContent(
+              existingBodyPage.textContent,
+              existingBodyPage.content,
+            );
+            const resolvedSlug = existingBodyPage.spaceSlug ?? spaceSlug;
+            const summary: IBaseRowBodyPageSummary = {
+              id: existingBodyPage.id,
+              slugId: existingBodyPage.slugId,
+              title: existingBodyPage.title ?? null,
+              icon: existingBodyPage.icon ?? null,
+              spaceId: existingBodyPage.spaceId,
+              ...(resolvedSlug ? { spaceSlug: resolvedSlug } : {}),
+              hasContent,
+              content: existingBodyPage.content ?? null,
+              canOpenFullPage: true,
+            };
+            const reconciled =
+              primaryProp &&
+              new Date(existingBodyPage.updatedAt).getTime() >
+                new Date(lockedRow.updatedAt).getTime()
+                ? this.reconcileRowRecordPrimaryTitleInMemory(
+                    lockedRow,
+                    primaryProp.id,
+                    existingBodyPage.title,
+                  )
+                : lockedRow;
+            return {
+              bodyPageSummary: summary,
+              rowRecord: reconciled,
+              created: false,
+            };
+          }
+        }
+
+        const rawTitle = primaryProp ? lockedRow.cells[primaryProp.id] : null;
+        const initialTitle = typeof rawTitle === 'string' ? rawTitle : '';
+
+        const createdPage = await this.pageService!.create(
+          user.id,
+          workspace.id,
+          {
+            spaceId: basePage.spaceId,
+            parentPageId: basePage.id,
+            title: initialTitle,
+          } as CreatePageDto,
+          trx,
+          false,
+        );
+
+        const patchedRow = await this.repo.patchRowCellsAtomically(
+          {
+            pageId: basePage.id,
+            rowId: lockedRow.id,
+            patches: { [BASE_ROW_PAGE_ID_CELL_KEY]: createdPage.id },
+            userId: user.id,
+          },
+          trx,
+        );
+        if (!patchedRow) {
+          throw new NotFoundException('Row not found');
+        }
+
+        const createdContent =
+          (
+            createdPage as unknown as {
+              content?: Record<string, unknown> | null;
+            }
+          ).content ?? null;
+        const createdTextContent =
+          (createdPage as unknown as { textContent?: string | null })
+            .textContent ?? null;
+        const hasContent = computeBodyPageHasContent(
+          createdTextContent,
+          createdContent,
+        );
+
+        const summary: IBaseRowBodyPageSummary = {
+          id: createdPage.id,
+          slugId: createdPage.slugId,
+          title: createdPage.title ?? initialTitle,
+          icon: createdPage.icon ?? null,
+          spaceId: createdPage.spaceId,
+          ...(spaceSlug ? { spaceSlug } : {}),
+          hasContent,
+          content: createdContent,
+          canOpenFullPage: true,
+        };
+
+        return {
+          bodyPageSummary: summary,
+          rowRecord: patchedRow,
+          created: true,
+        };
+      });
+
+    const entityCtx = await this.resolveEntityContextForRows(
+      workspace,
+      user,
+      undefined,
+      properties,
+      [rowRecord],
+    );
+    const evalCtx = this.buildFormulaEvalContext(entityCtx);
+    const bodyIndicator: IBaseRowBodyPageIndicator = {
+      id: bodyPageSummary.id,
+      slugId: bodyPageSummary.slugId,
+      hasContent: bodyPageSummary.hasContent,
+    };
+    const row = this.hydrateRow(
+      rowRecord,
+      properties,
+      entityCtx,
+      evalCtx,
+      bodyIndicator,
+    );
+
+    if (created) {
+      this.realtimePublisher.publishBaseEvent({
+        event: 'base:row:updated',
+        pageId: basePage.id,
+        actorId: user.id,
+        baseSchemaVersion: basePage.baseSchemaVersion,
+        payload: {
+          row,
+          rowId: row.id,
+          cellsPatch: { [BASE_ROW_PAGE_ID_CELL_KEY]: bodyPageSummary.id },
+        },
+      });
+    }
+
+    return {
+      page: bodyPageSummary,
+      row,
+      created,
+    };
+  }
+
+  async getRowPageContent(
+    dto: GetBaseRowPageContentRequest,
+    workspace: Workspace,
+    user?: User | null,
+  ): Promise<IBaseRowPageContentResponse> {
+    const publicAccess: BasePublicAccessInput = {
+      shareId: dto.shareId,
+      spaceSlug: dto.spaceSlug,
+    };
+    const access = await this.accessService.resolveReadAccess(
+      dto.pageId,
+      workspace,
+      user,
+      publicAccess,
+    );
+    const basePage = access.page;
+
+    const row = await this.repo.findAliveRowById(basePage.id, dto.rowId);
+    if (!row) {
+      throw new NotFoundException('Row not found');
+    }
+
+    const linkedPageId = row.cells[BASE_ROW_PAGE_ID_CELL_KEY];
+    if (!isUuid(linkedPageId)) {
+      return { page: null };
+    }
+
+    const bodyPage = await this.repo.findAliveBodyPageById({
+      workspaceId: workspace.id,
+      basePageId: basePage.id,
+      bodyPageId: linkedPageId,
+    });
+    if (!bodyPage) {
+      return { page: null };
+    }
+
+    if (access.isPublicAccess) {
+      if (bodyPage.hasDirectRestriction) {
+        return { page: null };
+      }
+    } else {
+      if (!user) {
+        return { page: null };
+      }
+      if (
+        (bodyPage.hasDirectRestriction || access.hasRestriction) &&
+        this.pageAccessService
+      ) {
+        try {
+          await this.pageAccessService.validateCanView(
+            bodyPage as unknown as Page,
+            user,
+          );
+        } catch (err) {
+          if (err instanceof ForbiddenException) {
+            return { page: null };
+          }
+          throw err;
+        }
+      }
+    }
+
+    const canOpenFullPage = !(
+      access.isPublicAccess &&
+      Boolean(access.share) &&
+      !access.share!.includeSubPages
+    );
+
+    return {
+      page: {
+        id: bodyPage.id,
+        slugId: bodyPage.slugId,
+        title: bodyPage.title ?? null,
+        icon: bodyPage.icon ?? null,
+        spaceId: bodyPage.spaceId,
+        ...(bodyPage.spaceSlug ? { spaceSlug: bodyPage.spaceSlug } : {}),
+        hasContent: computeBodyPageHasContent(
+          bodyPage.textContent,
+          bodyPage.content,
+        ),
+        content: bodyPage.content ?? null,
+        canOpenFullPage,
+      },
+    };
+  }
+
+  async findRowByBodyPage(
+    dto: GetBaseRowByBodyPageRequest,
+    workspace: Workspace,
+    user?: User | null,
+  ): Promise<IBaseRowByBodyPageResponse> {
+    const bodyPage = await this.repo.findAlivePageByIdOrSlugForRowLookup(
+      dto.bodyPageId,
+      workspace.id,
+    );
+    if (!bodyPage || bodyPage.isBase || !bodyPage.parentPageId) {
+      return { found: false };
+    }
+
+    const publicAccess: BasePublicAccessInput = {
+      shareId: dto.shareId,
+      spaceSlug: dto.spaceSlug,
+    };
+
+    let access: ResolvedBaseAccess;
+    try {
+      access = await this.accessService.resolveReadAccess(
+        bodyPage.parentPageId,
+        workspace,
+        user,
+        publicAccess,
+      );
+    } catch (err) {
+      if (
+        err instanceof NotFoundException ||
+        err instanceof ForbiddenException
+      ) {
+        return { found: false };
+      }
+      throw err;
+    }
+
+    if (!access.canView || !access.page.isBase) {
+      return { found: false };
+    }
+
+    let canEditBodyPage = access.canEdit && !bodyPage.isLocked;
+
+    if (access.isPublicAccess) {
+      if (bodyPage.hasDirectRestriction) {
+        return { found: false };
+      }
+      if (
+        access.share &&
+        !access.share.includeSubPages &&
+        access.share.pageId !== bodyPage.id
+      ) {
+        return { found: false };
+      }
+      canEditBodyPage = false;
+    } else {
+      if (!user) {
+        return { found: false };
+      }
+      if (
+        (bodyPage.hasDirectRestriction || access.hasRestriction) &&
+        this.pageAccessService
+      ) {
+        try {
+          const bodyPerms =
+            await this.pageAccessService.validateCanViewWithPermissions(
+              bodyPage as unknown as Page,
+              user,
+            );
+          canEditBodyPage = bodyPage.isLocked ? false : bodyPerms.canEdit;
+        } catch (err) {
+          if (err instanceof ForbiddenException) {
+            return { found: false };
+          }
+          throw err;
+        }
+      }
+    }
+
+    const matchedRow = await this.repo.findAliveRowByBodyPageId(
+      access.page.id,
+      bodyPage.id,
+      workspace.id,
+    );
+    if (!matchedRow) {
+      return { found: false };
+    }
+
+    const properties = await this.repo.findAlivePropertiesByPageId(
+      access.page.id,
+    );
+    const primaryProp = properties.find((p) => p.isPrimary) ?? null;
+
+    let reconciledRecord = matchedRow;
+    if (primaryProp) {
+      const bodyUpdatedMs = new Date(bodyPage.updatedAt).getTime();
+      const rowUpdatedMs = new Date(matchedRow.updatedAt).getTime();
+      if (
+        Number.isFinite(bodyUpdatedMs) &&
+        Number.isFinite(rowUpdatedMs) &&
+        bodyUpdatedMs >= rowUpdatedMs
+      ) {
+        reconciledRecord = this.reconcileRowRecordPrimaryTitleInMemory(
+          matchedRow,
+          primaryProp.id,
+          bodyPage.title,
+        );
+      }
+    }
+
+    const entityCtx = await this.resolveEntityContextForRows(
+      workspace,
+      user,
+      publicAccess,
+      properties,
+      [reconciledRecord],
+    );
+    const evalCtx = this.buildFormulaEvalContext(entityCtx);
+    const bodyIndicator: IBaseRowBodyPageIndicator = {
+      id: bodyPage.id,
+      slugId: bodyPage.slugId,
+      hasContent: computeBodyPageHasContent(
+        bodyPage.textContent,
+        bodyPage.content,
+      ),
+    };
+    const row = this.hydrateRow(
+      reconciledRecord,
+      properties,
+      entityCtx,
+      evalCtx,
+      bodyIndicator,
+    );
+    const relationTitles = this.pickRelationTitlesForRows(
+      properties,
+      [row],
+      entityCtx.relationTitles,
+    );
+
+    let workspaceMembers: IBaseUserSummary[] = [];
+    let candidatePages = [] as Awaited<
+      ReturnType<OpenBaseRowsRepo['findAccessibleSpacePagesForRowContext']>
+    >;
+
+    if (access.isPublicAccess) {
+      const personPropIds = properties
+        .filter((p) => p.type === 'person')
+        .map((p) => p.id);
+      const referencedUserIds = await this.repo.findReferencedUserIdsInBaseRows(
+        access.page.id,
+        personPropIds,
+      );
+      [workspaceMembers, candidatePages] = await Promise.all([
+        this.repo.findPublicUserSummariesByIds(referencedUserIds, workspace.id),
+        this.repo.findPublicAccessiblePagesForRowContext(
+          access,
+          workspace.id,
+          200,
+        ),
+      ]);
+    } else if (user) {
+      [workspaceMembers, candidatePages] = await Promise.all([
+        this.repo.findActiveSpaceMembersForRowContext(
+          access.page.spaceId,
+          workspace.id,
+        ),
+        this.repo.findAccessibleSpacePagesForRowContext(
+          access.page.spaceId,
+          workspace.id,
+          user.id,
+          200,
+        ),
+      ]);
+    }
+
+    const spaceSlug =
+      bodyPage.spaceSlug ??
+      (typeof this.repo.findSpaceSlugById === 'function'
+        ? await this.repo.findSpaceSlugById(access.page.spaceId, workspace.id)
+        : null);
+
+    const basePageMeta: IBasePageMetadata = {
+      id: access.page.id,
+      slugId: access.page.slugId,
+      title: access.page.title ?? null,
+      icon: access.page.icon ?? null,
+      spaceId: access.page.spaceId,
+      ...(spaceSlug ? { spaceSlug } : {}),
+      parentPageId: access.page.parentPageId ?? null,
+      isBase: true,
+      baseSchemaVersion: Number(access.page.baseSchemaVersion ?? 1),
+      createdAt: toIsoString(access.page.createdAt),
+      updatedAt: toIsoString(access.page.updatedAt),
+    };
+
+    const permissions: IBasePermissions = {
+      canView: true,
+      canEdit: Boolean(access.canEdit && canEditBodyPage),
+      hasRestriction: access.hasRestriction,
+    };
+
+    return {
+      found: true,
+      basePage: basePageMeta,
+      row,
+      properties,
+      relationTitles,
+      workspaceMembers,
+      candidatePages,
+      permissions,
+    };
+  }
+
+  @OnEvent(EventName.PAGE_UPDATED)
+  async handlePageUpdated(event: {
+    pageIds?: string[];
+    workspaceId?: string;
+    _syncedFromBaseRowId?: string;
+  }): Promise<void> {
+    if (event?._syncedFromBaseRowId) {
+      return;
+    }
+    const pageIds = Array.isArray(event?.pageIds) ? event.pageIds : [];
+    if (
+      pageIds.length === 0 ||
+      typeof this.repo.findBodyPagesWithParentBaseForSync !== 'function'
+    ) {
+      return;
+    }
+
+    try {
+      const candidates = await this.repo.findBodyPagesWithParentBaseForSync(
+        pageIds,
+        event?.workspaceId,
+      );
+      if (candidates.length === 0) {
+        return;
+      }
+
+      const propsCache = new Map<string, IBaseProperty[]>();
+
+      for (const item of candidates) {
+        const linkedRows = await this.repo.findAliveRowsLinkingBodyPage(
+          item.basePageId,
+          item.id,
+          item.workspaceId,
+        );
+        if (linkedRows.length === 0) {
+          continue;
+        }
+
+        let properties = propsCache.get(item.basePageId);
+        if (!properties) {
+          properties = await this.repo.findAlivePropertiesByPageId(
+            item.basePageId,
+          );
+          propsCache.set(item.basePageId, properties);
+        }
+
+        const primaryProp = properties.find((p) => p.isPrimary) ?? null;
+        const desiredCell: string | null =
+          typeof item.title === 'string' && item.title.length > 0
+            ? item.title
+            : null;
+
+        for (const row of linkedRows) {
+          const rawCurrent = primaryProp ? row.cells[primaryProp.id] : null;
+          const currentCell: string | null =
+            typeof rawCurrent === 'string' && rawCurrent.length > 0
+              ? rawCurrent
+              : null;
+
+          let latestRecord = row;
+          let cellsPatch: BaseCellPatchMap = {};
+
+          if (primaryProp && desiredCell !== currentCell) {
+            cellsPatch = { [primaryProp.id]: desiredCell };
+            const patched = await this.repo.patchRowCellsAtomically({
+              pageId: item.basePageId,
+              rowId: row.id,
+              patches: cellsPatch,
+              userId: item.lastUpdatedById ?? row.lastUpdatedById,
+            });
+            if (patched) {
+              latestRecord = patched;
+            }
+          }
+
+          const workspaceStub = { id: item.workspaceId } as Workspace;
+          const entityCtx = await this.resolveEntityContextForRows(
+            workspaceStub,
+            null,
+            undefined,
+            properties,
+            [latestRecord],
+          );
+          const evalCtx = this.buildFormulaEvalContext(entityCtx);
+          const bodyIndicator: IBaseRowBodyPageIndicator = {
+            id: item.id,
+            slugId: item.slugId,
+            hasContent: item.hasContent,
+          };
+          const hydratedRow = this.hydrateRow(
+            latestRecord,
+            properties,
+            entityCtx,
+            evalCtx,
+            bodyIndicator,
+          );
+
+          this.realtimePublisher.publishBaseEvent({
+            event: 'base:row:updated',
+            pageId: item.basePageId,
+            actorId:
+              item.lastUpdatedById ?? latestRecord.lastUpdatedById ?? null,
+            baseSchemaVersion: item.baseSchemaVersion,
+            payload: {
+              row: hydratedRow,
+              rowId: hydratedRow.id,
+              cellsPatch,
+            },
+          });
+        }
+      }
+    } catch (err) {
+      this.logger.error(
+        'Failed to synchronize linked base row on page.updated',
+        err,
+      );
+    }
+  }
+
+  @OnEvent(EventName.PAGE_SOFT_DELETED)
+  async handlePageSoftDeleted(event: {
+    pageIds?: string[];
+    workspaceId?: string;
+  }): Promise<void> {
+    const pageIds = Array.isArray(event?.pageIds) ? event.pageIds : [];
+    if (
+      pageIds.length === 0 ||
+      typeof this.repo.findAliveRowsByLinkedBodyPageIds !== 'function'
+    ) {
+      return;
+    }
+
+    try {
+      const affected = await this.repo.findAliveRowsByLinkedBodyPageIds(
+        pageIds,
+        event?.workspaceId,
+      );
+      if (affected.length === 0) {
+        return;
+      }
+
+      const propsCache = new Map<string, IBaseProperty[]>();
+
+      for (const entry of affected) {
+        let properties = propsCache.get(entry.basePageId);
+        if (!properties) {
+          properties = await this.repo.findAlivePropertiesByPageId(
+            entry.basePageId,
+          );
+          propsCache.set(entry.basePageId, properties);
+        }
+
+        const workspaceStub = { id: entry.row.workspaceId } as Workspace;
+        const entityCtx = await this.resolveEntityContextForRows(
+          workspaceStub,
+          null,
+          undefined,
+          properties,
+          [entry.row],
+        );
+        const evalCtx = this.buildFormulaEvalContext(entityCtx);
+        const hydratedRow = this.hydrateRow(
+          entry.row,
+          properties,
+          entityCtx,
+          evalCtx,
+          null,
+        );
+
+        this.realtimePublisher.publishBaseEvent({
+          event: 'base:row:updated',
+          pageId: entry.basePageId,
+          actorId: null,
+          baseSchemaVersion: entry.baseSchemaVersion,
+          payload: {
+            row: hydratedRow,
+            rowId: hydratedRow.id,
+            cellsPatch: {},
+          },
+        });
+      }
+    } catch (err) {
+      this.logger.error(
+        'Failed to refresh linked base row indicator on page.soft_deleted',
+        err,
+      );
+    }
+  }
+
   private validateAndNormalizeCellPatches(
     propertiesById: ReadonlyMap<string, IBaseProperty>,
     rawCells: BaseCellPatchMap,
@@ -841,6 +1763,11 @@ export class OpenBaseRowsService {
 
     const normalized: BaseCellPatchMap = {};
     for (const [propId, rawValue] of Object.entries(rawCells)) {
+      if (isReservedBaseCellKey(propId)) {
+        throw new BadRequestException(
+          'Reserved metadata cell key cannot be written directly',
+        );
+      }
       const prop = propertiesById.get(propId);
       if (!prop) {
         throw new BadRequestException(`Unknown property: ${propId}`);
@@ -1086,19 +2013,32 @@ export class OpenBaseRowsService {
         );
         propsCache.set(effect.pageId, targetProps);
       }
-      const entityCtx = await this.resolveEntityContextForRows(
-        workspace,
-        user,
-        undefined,
-        targetProps,
-        [effect.row],
-      );
+      const [{ indicatorsByRowId }, entityCtx] = await Promise.all([
+        this.resolveBodyPagesAndReconcileRows({
+          workspace,
+          basePage: { id: effect.pageId } as Page,
+          user,
+          isPublicAccess: false,
+          baseHasRestriction: false,
+          properties: targetProps,
+          records: [effect.row],
+          reconcileTitles: false,
+        }),
+        this.resolveEntityContextForRows(
+          workspace,
+          user,
+          undefined,
+          targetProps,
+          [effect.row],
+        ),
+      ]);
       const evalCtx = this.buildFormulaEvalContext(entityCtx);
       const hydrated = this.hydrateRow(
         effect.row,
         targetProps,
         entityCtx,
         evalCtx,
+        indicatorsByRowId.get(effect.row.id) ?? null,
       );
       this.realtimePublisher.publishBaseEvent({
         event: 'base:row:updated',
@@ -1307,24 +2247,225 @@ export class OpenBaseRowsService {
     );
   }
 
+  private async syncLinkedBodyPageTitleInTx(params: {
+    workspaceId: string;
+    basePageId: string;
+    primaryProp: IBaseProperty | null;
+    patchedMap: BaseCellPatchMap;
+    updatedRow: BaseRowRecord;
+    userId: string;
+    trx: KyselyTransaction;
+  }): Promise<string | null> {
+    if (
+      !params.primaryProp ||
+      !(params.primaryProp.id in params.patchedMap) ||
+      typeof this.repo.syncAliveBodyPageTitle !== 'function'
+    ) {
+      return null;
+    }
+
+    const linkedPageId = params.updatedRow.cells[BASE_ROW_PAGE_ID_CELL_KEY];
+    if (!isUuid(linkedPageId)) {
+      return null;
+    }
+
+    const patchVal = params.patchedMap[params.primaryProp.id];
+    const nextTitle = typeof patchVal === 'string' ? patchVal : '';
+
+    const changed = await this.repo.syncAliveBodyPageTitle(
+      {
+        workspaceId: params.workspaceId,
+        basePageId: params.basePageId,
+        bodyPageId: linkedPageId,
+        nextTitle,
+        userId: params.userId,
+      },
+      params.trx,
+    );
+
+    return changed ? linkedPageId : null;
+  }
+
+  private reconcileRowRecordPrimaryTitleInMemory(
+    record: BaseRowRecord,
+    primaryPropId: string,
+    pageTitle: string | null | undefined,
+  ): BaseRowRecord {
+    const desiredCell: string | null =
+      typeof pageTitle === 'string' && pageTitle.length > 0 ? pageTitle : null;
+    const rawCurrent = record.cells[primaryPropId];
+    const currentCell: string | null =
+      typeof rawCurrent === 'string' && rawCurrent.length > 0
+        ? rawCurrent
+        : null;
+
+    if (desiredCell === currentCell) {
+      return record;
+    }
+
+    const nextCells: BaseCellsMap = { ...record.cells };
+    if (desiredCell === null) {
+      delete nextCells[primaryPropId];
+    } else {
+      nextCells[primaryPropId] = desiredCell;
+    }
+
+    return {
+      ...record,
+      cells: nextCells,
+    };
+  }
+
+  private async resolveBodyPagesAndReconcileRows(params: {
+    workspace: Workspace;
+    basePage: Pick<Page, 'id'>;
+    user?: User | null;
+    isPublicAccess?: boolean;
+    baseHasRestriction?: boolean;
+    properties: readonly IBaseProperty[];
+    records: readonly BaseRowRecord[];
+    reconcileTitles: boolean;
+  }): Promise<{
+    records: BaseRowRecord[];
+    indicatorsByRowId: Map<string, IBaseRowBodyPageIndicator>;
+  }> {
+    if (
+      params.records.length === 0 ||
+      typeof this.repo.findAliveBodyPageIndicatorsByIds !== 'function'
+    ) {
+      return {
+        records: [...params.records],
+        indicatorsByRowId: new Map(),
+      };
+    }
+
+    const candidatePageIds = Array.from(
+      new Set(
+        params.records
+          .map((r) => r.cells[BASE_ROW_PAGE_ID_CELL_KEY])
+          .filter(isUuid),
+      ),
+    );
+    if (candidatePageIds.length === 0) {
+      return {
+        records: [...params.records],
+        indicatorsByRowId: new Map(),
+      };
+    }
+
+    const rawIndicators = await this.repo.findAliveBodyPageIndicatorsByIds({
+      workspaceId: params.workspace.id,
+      basePageId: params.basePage.id,
+      pageIds: candidatePageIds,
+    });
+    if (rawIndicators.length === 0) {
+      return {
+        records: [...params.records],
+        indicatorsByRowId: new Map(),
+      };
+    }
+
+    let accessibleIndicators = rawIndicators;
+    if (params.isPublicAccess) {
+      accessibleIndicators = rawIndicators.filter(
+        (ind) => !ind.hasDirectRestriction,
+      );
+    } else if (params.user) {
+      const needsPermFilter =
+        Boolean(params.baseHasRestriction) ||
+        rawIndicators.some((ind) => ind.hasDirectRestriction);
+      if (
+        needsPermFilter &&
+        this.pagePermissionRepo &&
+        typeof this.pagePermissionRepo.filterAccessiblePageIds === 'function'
+      ) {
+        const allowedIds = new Set(
+          await this.pagePermissionRepo.filterAccessiblePageIds({
+            pageIds: rawIndicators.map((i) => i.id),
+            userId: params.user.id,
+          }),
+        );
+        accessibleIndicators = rawIndicators.filter((ind) =>
+          allowedIds.has(ind.id),
+        );
+      }
+    }
+
+    const indicatorByPageId = new Map(
+      accessibleIndicators.map((ind) => [ind.id, ind]),
+    );
+    const primaryProp = params.reconcileTitles
+      ? (params.properties.find((p) => p.isPrimary) ?? null)
+      : null;
+
+    const reconciledRecords: BaseRowRecord[] = [];
+    const indicatorsByRowId = new Map<string, IBaseRowBodyPageIndicator>();
+
+    for (const originalRec of params.records) {
+      let rec = originalRec;
+      const linkedId = rec.cells[BASE_ROW_PAGE_ID_CELL_KEY];
+      const ind = isUuid(linkedId)
+        ? indicatorByPageId.get(linkedId)
+        : undefined;
+
+      if (ind) {
+        indicatorsByRowId.set(rec.id, {
+          id: ind.id,
+          slugId: ind.slugId,
+          hasContent: Boolean(ind.hasContent),
+        });
+
+        if (primaryProp) {
+          const indMs = new Date(ind.updatedAt).getTime();
+          const recMs = new Date(rec.updatedAt).getTime();
+          if (
+            Number.isFinite(indMs) &&
+            Number.isFinite(recMs) &&
+            indMs > recMs
+          ) {
+            rec = this.reconcileRowRecordPrimaryTitleInMemory(
+              rec,
+              primaryProp.id,
+              ind.title,
+            );
+          }
+        }
+      }
+
+      reconciledRecords.push(rec);
+    }
+
+    return {
+      records: reconciledRecords,
+      indicatorsByRowId,
+    };
+  }
+
   private hydrateRow(
     record: BaseRowRecord,
     properties: readonly IBaseProperty[],
     entityCtx: ResolvedEntityContext,
     evalCtx: FormulaEvalContext,
+    bodyPage: IBaseRowBodyPageIndicator | null = null,
   ): IBaseRow {
     const computedCells = this.evaluateRowFormulasSafe(
       properties,
       record,
       evalCtx,
     );
-    return this.buildBaseRowResponse(record, computedCells, entityCtx);
+    return this.buildBaseRowResponse(
+      record,
+      computedCells,
+      entityCtx,
+      bodyPage,
+    );
   }
 
   private buildBaseRowResponse(
     record: BaseRowRecord,
     computedCells: BaseComputedCellsMap,
     entityCtx: ResolvedEntityContext,
+    bodyPage: IBaseRowBodyPageIndicator | null = null,
   ): IBaseRow {
     return {
       id: record.id,
@@ -1340,6 +2481,7 @@ export class OpenBaseRowsService {
       lastUpdatedBy: record.lastUpdatedById
         ? (entityCtx.usersById.get(record.lastUpdatedById) ?? null)
         : null,
+      bodyPage: bodyPage ?? null,
       workspaceId: record.workspaceId,
       createdAt: toIsoString(record.createdAt),
       updatedAt: toIsoString(record.updatedAt),

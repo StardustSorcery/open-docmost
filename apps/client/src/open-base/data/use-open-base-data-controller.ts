@@ -5,6 +5,10 @@ import {
   UNSAFE_NavigationContext,
 } from "react-router-dom";
 import type {
+  IOpenBaseRowPageController,
+  OpenBaseRowPageControllerParams,
+} from "../types/open-base-row-bridge";
+import type {
   BaseCellPatchMap,
   CreateBasePropertyInput,
   CreateBaseRowInput,
@@ -19,9 +23,14 @@ import type {
   UpdateBasePropertyInput,
   UpdateBaseViewInput,
 } from "../types/open-base.types";
-import { downloadBaseCsv, queryBaseRows } from "./base-api.service";
+import {
+  downloadBaseCsv,
+  getBaseRowPageContent,
+  queryBaseRows,
+} from "./base-api.service";
 import {
   useBaseQuery,
+  useBaseRowByBodyPageQuery,
   useBaseRowsQuery,
   useCreateBasePropertyMutation,
   useCreateBaseRowMutation,
@@ -29,6 +38,7 @@ import {
   useDeleteBasePropertyMutation,
   useDeleteBaseRowsMutation,
   useDeleteBaseViewMutation,
+  useEnsureBaseRowPageMutation,
   useMoveBasePropertyMutation,
   useMoveBaseRowMutation,
   useUpdateBasePropertyMutation,
@@ -260,19 +270,26 @@ export function useOpenBaseDataController(
     isPublicView,
   });
 
-  const createPropertyMutation = useCreateBasePropertyMutation();
-  const updatePropertyMutation = useUpdateBasePropertyMutation();
-  const movePropertyMutation = useMoveBasePropertyMutation();
-  const deletePropertyMutation = useDeleteBasePropertyMutation();
+  const { mutateAsync: createPropertyMutateAsync } =
+    useCreateBasePropertyMutation();
+  const { mutateAsync: updatePropertyMutateAsync } =
+    useUpdateBasePropertyMutation();
+  const { mutateAsync: movePropertyMutateAsync } =
+    useMoveBasePropertyMutation();
+  const { mutateAsync: deletePropertyMutateAsync } =
+    useDeleteBasePropertyMutation();
 
-  const createRowMutation = useCreateBaseRowMutation();
-  const updateRowCellsMutation = useUpdateBaseRowCellsMutation();
-  const moveRowMutation = useMoveBaseRowMutation();
-  const deleteRowsMutation = useDeleteBaseRowsMutation();
+  const { mutateAsync: createRowMutateAsync } = useCreateBaseRowMutation();
+  const { mutateAsync: updateRowCellsMutateAsync } =
+    useUpdateBaseRowCellsMutation();
+  const { mutateAsync: moveRowMutateAsync } = useMoveBaseRowMutation();
+  const { mutateAsync: deleteRowsMutateAsync } = useDeleteBaseRowsMutation();
+  const { mutateAsync: ensureRowPageMutateAsync } =
+    useEnsureBaseRowPageMutation();
 
-  const createViewMutation = useCreateBaseViewMutation();
-  const updateViewMutation = useUpdateBaseViewMutation();
-  const deleteViewMutation = useDeleteBaseViewMutation();
+  const { mutateAsync: createViewMutateAsync } = useCreateBaseViewMutation();
+  const { mutateAsync: updateViewMutateAsync } = useUpdateBaseViewMutation();
+  const { mutateAsync: deleteViewMutateAsync } = useDeleteBaseViewMutation();
 
   const loadMoreRows = useCallback(async () => {
     if (
@@ -334,110 +351,140 @@ export function useOpenBaseDataController(
     canonicalPageId,
   ]);
 
+  const refetchBase = baseQuery.refetch;
+  const refetchRows = rowsQuery.refetch;
+
   const refetchAll = useCallback(async () => {
     if (!isEnabled) return;
-    await Promise.all([baseQuery.refetch(), rowsQuery.refetch()]);
-  }, [isEnabled, baseQuery, rowsQuery]);
+    await Promise.all([refetchBase(), refetchRows()]);
+  }, [isEnabled, refetchBase, refetchRows]);
 
   const createProperty = useCallback(
     (input: Omit<CreateBasePropertyInput, "pageId">) =>
-      createPropertyMutation.mutateAsync({
+      createPropertyMutateAsync({
         ...input,
         pageId: canonicalPageId,
       }),
-    [createPropertyMutation, canonicalPageId],
+    [createPropertyMutateAsync, canonicalPageId],
   );
 
   const updateProperty = useCallback(
     (input: Omit<UpdateBasePropertyInput, "pageId">) =>
-      updatePropertyMutation.mutateAsync({
+      updatePropertyMutateAsync({
         ...input,
         pageId: canonicalPageId,
       }),
-    [updatePropertyMutation, canonicalPageId],
+    [updatePropertyMutateAsync, canonicalPageId],
   );
 
   const moveProperty = useCallback(
     (input: Omit<MoveBasePropertyInput, "pageId">) =>
-      movePropertyMutation.mutateAsync({
+      movePropertyMutateAsync({
         ...input,
         pageId: canonicalPageId,
       }),
-    [movePropertyMutation, canonicalPageId],
+    [movePropertyMutateAsync, canonicalPageId],
   );
 
   const deleteProperty = useCallback(
     (propertyId: string) =>
-      deletePropertyMutation.mutateAsync({
+      deletePropertyMutateAsync({
         pageId: canonicalPageId,
         propertyId,
       }),
-    [deletePropertyMutation, canonicalPageId],
+    [deletePropertyMutateAsync, canonicalPageId],
   );
 
   const createRow = useCallback(
     (input?: Omit<CreateBaseRowInput, "pageId">) =>
-      createRowMutation.mutateAsync({
+      createRowMutateAsync({
         ...(input ?? {}),
         pageId: canonicalPageId,
       }),
-    [createRowMutation, canonicalPageId],
+    [createRowMutateAsync, canonicalPageId],
   );
 
   const updateRowCells = useCallback(
     (rowId: string, cells: BaseCellPatchMap) =>
-      updateRowCellsMutation.mutateAsync({
+      updateRowCellsMutateAsync({
         pageId: canonicalPageId,
         rowId,
         cells,
       }),
-    [updateRowCellsMutation, canonicalPageId],
+    [updateRowCellsMutateAsync, canonicalPageId],
   );
 
   const moveRow = useCallback(
     (input: Omit<MoveBaseRowInput, "pageId">) =>
-      moveRowMutation.mutateAsync({
+      moveRowMutateAsync({
         ...input,
         pageId: canonicalPageId,
       }),
-    [moveRowMutation, canonicalPageId],
+    [moveRowMutateAsync, canonicalPageId],
   );
 
   const deleteRows = useCallback(
     (rowIds: string[]) =>
-      deleteRowsMutation.mutateAsync({
+      deleteRowsMutateAsync({
         pageId: canonicalPageId,
         rowIds,
       }),
-    [deleteRowsMutation, canonicalPageId],
+    [deleteRowsMutateAsync, canonicalPageId],
+  );
+
+  const ensureRowBodyPage = useCallback(
+    (rowId: string) =>
+      ensureRowPageMutateAsync({
+        pageId: canonicalPageId,
+        rowId,
+      }),
+    [ensureRowPageMutateAsync, canonicalPageId],
+  );
+
+  const getRowBodyPageContent = useCallback(
+    (rowId: string) =>
+      queryClient.fetchQuery({
+        queryKey: baseQueryKeys.rowPageContent(
+          canonicalPageId,
+          rowId,
+          resolvedPublicContext,
+        ),
+        queryFn: () =>
+          getBaseRowPageContent({
+            pageId: canonicalPageId,
+            rowId,
+            ...resolvedPublicContext,
+          }),
+      }),
+    [queryClient, canonicalPageId, resolvedPublicContext],
   );
 
   const createView = useCallback(
     async (input: Omit<CreateBaseViewInput, "pageId">) => {
-      const res = await createViewMutation.mutateAsync({
+      const res = await createViewMutateAsync({
         ...input,
         pageId: canonicalPageId,
       });
       setActiveViewId(res.view.id);
       return res;
     },
-    [createViewMutation, canonicalPageId, setActiveViewId],
+    [createViewMutateAsync, canonicalPageId, setActiveViewId],
   );
 
   const updateView = useCallback(
     (input: Omit<UpdateBaseViewInput, "pageId">) =>
-      updateViewMutation.mutateAsync({
+      updateViewMutateAsync({
         ...input,
         pageId: canonicalPageId,
       }),
-    [updateViewMutation, canonicalPageId],
+    [updateViewMutateAsync, canonicalPageId],
   );
 
   const deleteView = useCallback(
     async (viewId: string) => {
       const remainingView =
         base?.views.find((v) => v.id !== viewId)?.id ?? null;
-      const res = await deleteViewMutation.mutateAsync({
+      const res = await deleteViewMutateAsync({
         pageId: canonicalPageId,
         viewId,
       });
@@ -447,7 +494,7 @@ export function useOpenBaseDataController(
       return res;
     },
     [
-      deleteViewMutation,
+      deleteViewMutateAsync,
       canonicalPageId,
       base?.views,
       activeViewId,
@@ -552,6 +599,76 @@ export function useOpenBaseDataController(
     deleteView,
 
     exportCsv,
+    broadcastPresence,
+    ensureRowBodyPage,
+    getRowBodyPageContent,
+  };
+}
+
+/**
+ * Production implementation of `UseOpenBaseRowPageControllerHook` consumed by `<BaseRowPageHeader />`.
+ */
+export function useOpenBaseRowPageDataController(
+  params: OpenBaseRowPageControllerParams,
+): IOpenBaseRowPageController {
+  const {
+    bodyPageId,
+    publicContext: explicitPublicContext,
+    enabled = true,
+  } = params;
+
+  const normalizedBodyPageId = bodyPageId?.trim() ?? "";
+  const isEnabled = enabled && Boolean(normalizedBodyPageId);
+  const resolvedPublicContext = useResolvedPublicContext(explicitPublicContext);
+  const isPublicView = isPublicAccessContext(resolvedPublicContext);
+
+  const byBodyQuery = useBaseRowByBodyPageQuery(
+    {
+      bodyPageId: normalizedBodyPageId,
+      ...resolvedPublicContext,
+    },
+    { enabled: isEnabled },
+  );
+
+  const basePageId =
+    byBodyQuery.data?.found && byBodyQuery.data.basePage?.id
+      ? byBodyQuery.data.basePage.id
+      : "";
+
+  const { presencePeers, broadcastPresence } = useBaseRealtimeSync({
+    pageId: basePageId,
+    enabled: isEnabled && Boolean(basePageId),
+    isPublicView,
+  });
+
+  const { mutateAsync: updateRowCellsMutateAsync } =
+    useUpdateBaseRowCellsMutation();
+  const { mutateAsync: updatePropertyMutateAsync } =
+    useUpdateBasePropertyMutation();
+
+  const updateRowCells = useCallback(
+    (pageId: string, rowId: string, cells: BaseCellPatchMap) =>
+      updateRowCellsMutateAsync({
+        pageId,
+        rowId,
+        cells,
+      }),
+    [updateRowCellsMutateAsync],
+  );
+
+  const updateProperty = useCallback(
+    (input: UpdateBasePropertyInput) => updatePropertyMutateAsync(input),
+    [updatePropertyMutateAsync],
+  );
+
+  return {
+    data: isEnabled ? (byBodyQuery.data ?? null) : null,
+    isLoading: isEnabled ? byBodyQuery.isLoading : false,
+    isError: isEnabled ? byBodyQuery.isError : false,
+    error: isEnabled ? (byBodyQuery.error ?? null) : null,
+    presencePeers,
+    updateRowCells,
+    updateProperty,
     broadcastPresence,
   };
 }

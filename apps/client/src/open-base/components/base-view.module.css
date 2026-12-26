@@ -227,6 +227,15 @@
   border-radius: 3px;
 }
 
+.boardCardBodyIndicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-height: 24px;
+  color: var(--base-muted-color);
+}
+
 .boardCardMetaList {
   display: flex;
   flex-direction: column;

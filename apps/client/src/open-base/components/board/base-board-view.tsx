@@ -7,8 +7,9 @@ import {
   Menu,
   Stack,
   Text,
+  Tooltip,
 } from "@mantine/core";
-import { IconDots, IconPlus } from "@tabler/icons-react";
+import { IconDots, IconFileText, IconPlus } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import type {
   BaseCellPatchMap,
@@ -220,6 +221,23 @@ export function BaseBoardView({
                       >
                         {cardTitle}
                       </button>
+
+                      {row.bodyPage?.hasContent === true && (
+                        <Tooltip
+                          label={t("Has page content")}
+                          withArrow
+                          openDelay={200}
+                        >
+                          <span
+                            className={viewClasses.boardCardBodyIndicator}
+                            role="img"
+                            aria-label={t("Has page content")}
+                            data-testid={`card-body-indicator-${row.id}`}
+                          >
+                            <IconFileText size={14} aria-hidden="true" />
+                          </span>
+                        </Tooltip>
+                      )}
 
                       {editable && buckets.length > 1 && (
                         <Menu position="bottom-end" withinPortal shadow="md">

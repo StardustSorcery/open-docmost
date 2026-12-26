@@ -26,7 +26,10 @@ import {
   BaseSortRule,
   CreateBaseRowRequest,
   DeleteBaseRowsRequest,
+  EnsureBaseRowPageRequest,
   ExportBaseCsvRequest,
+  GetBaseRowByBodyPageRequest,
+  GetBaseRowPageContentRequest,
   MoveBaseRowRequest,
   QueryBaseRowsRequest,
   UpdateBaseRowCellsRequest,
@@ -264,4 +267,46 @@ export class ExportBaseCsvDto implements ExportBaseCsvRequest {
   @IsArray()
   @IsString({ each: true })
   visiblePropertyIds?: string[];
+}
+
+export class EnsureBaseRowPageDto implements EnsureBaseRowPageRequest {
+  @IsString()
+  @IsNotEmpty()
+  pageId: string;
+
+  @IsString()
+  @IsNotEmpty()
+  rowId: string;
+}
+
+export class GetBaseRowPageContentDto implements GetBaseRowPageContentRequest {
+  @IsString()
+  @IsNotEmpty()
+  pageId: string;
+
+  @IsString()
+  @IsNotEmpty()
+  rowId: string;
+
+  @IsOptional()
+  @IsString()
+  shareId?: string;
+
+  @IsOptional()
+  @IsString()
+  spaceSlug?: string;
+}
+
+export class GetBaseRowByBodyPageDto implements GetBaseRowByBodyPageRequest {
+  @IsString()
+  @IsNotEmpty()
+  bodyPageId: string;
+
+  @IsOptional()
+  @IsString()
+  shareId?: string;
+
+  @IsOptional()
+  @IsString()
+  spaceSlug?: string;
 }

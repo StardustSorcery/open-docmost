@@ -28,7 +28,15 @@ import {
 
 let activeTestI18n: I18nInstance | null = null;
 
+vi.mock("@/main.tsx", async () => ({
+  queryClient: new (await import("@tanstack/react-query")).QueryClient(),
+}));
+
 vi.mock("react-i18next", () => ({
+  initReactI18next: {
+    type: "3rdParty",
+    init: () => undefined,
+  },
   useTranslation: () => {
     if (activeTestI18n) {
       return {
@@ -490,6 +498,125 @@ describe("BaseView", () => {
         "row=row-1",
       );
     });
+  });
+
+  it("renders IconFileText 'Has page content' indicator in Table & Kanban views, ensures row body page in editable drawer, and navigates on 'Open as full page'", async () => {
+    const views = createSampleViews();
+    const base = createSampleBaseInfo({ views });
+    const controller = createMockController({ base });
+    controller.rows[0].bodyPage = {
+      id: "body-alpha",
+      slugId: "body123456",
+      hasContent: true,
+    };
+    controller.rows[1].bodyPage = {
+      id: "body-empty",
+      slugId: "body999999",
+      hasContent: false,
+    };
+
+    const { unmount } = renderWithBaseProviders(
+      <BaseView pageId="page-base-1" editable controller={controller} />,
+      {
+        initialEntries: ["/s/engineering/p/product-roadmap-base123456"],
+      },
+    );
+
+    // Table view: only row-1 (hasContent === true) renders the indicator
+    const tableIndicators = screen.getAllByRole("img", {
+      name: "Has page content",
+    });
+    expect(tableIndicators).toHaveLength(1);
+    expect(screen.getByTestId("row-body-indicator-row-1")).toBeTruthy();
+    expect(screen.queryByTestId("row-body-indicator-row-2")).toBeNull();
+
+    // Open row-1 drawer -> triggers ensureRowBodyPage("row-1") and enables "Open as full page"
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open row Launch Alpha" }),
+    );
+    await waitFor(() => {
+      expect(controller.ensureRowBodyPage).toHaveBeenCalledWith("row-1");
+    });
+
+    const drawer = await screen.findByRole("dialog");
+    expect(within(drawer).getByText("Row body")).toBeTruthy();
+
+    const openFullPageBtn = await within(drawer).findByRole("button", {
+      name: "Open as full page",
+    });
+    expect((openFullPageBtn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(openFullPageBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("router-location").textContent).toBe(
+        "/s/engineering/p/launch-alpha-body123456",
+      );
+    });
+    unmount();
+
+    // Kanban Board view: only row-1 card renders IconFileText indicator
+    const boardCtrl = createMockController({
+      base,
+      activeView: views[1],
+      activeViewId: views[1].id,
+      rows: controller.rows,
+    });
+    renderWithBaseProviders(
+      <BaseView pageId="page-base-1" editable controller={boardCtrl} />,
+    );
+    expect(
+      screen.getAllByRole("img", { name: "Has page content" }),
+    ).toHaveLength(1);
+    expect(screen.getByTestId("card-body-indicator-row-1")).toBeTruthy();
+    expect(screen.queryByTestId("card-body-indicator-row-2")).toBeNull();
+  });
+
+  it("fetches zero-write getRowBodyPageContent in read-only drawer and hides 'Open as full page' when canOpenFullPage is false", async () => {
+    const controller = createMockController();
+    controller.rows[0].bodyPage = {
+      id: "body-alpha",
+      slugId: "body123456",
+      hasContent: false,
+    };
+    controller.getRowBodyPageContent = vi.fn().mockResolvedValue({
+      page: {
+        id: "body-alpha",
+        slugId: "body123456",
+        title: "Launch Alpha",
+        icon: null,
+        spaceId: "space-1",
+        spaceSlug: "engineering",
+        hasContent: false,
+        content: null,
+        canOpenFullPage: false,
+      },
+    });
+
+    renderWithBaseProviders(
+      <BaseView
+        pageId="page-base-1"
+        editable={false}
+        publicContext={{ shareId: "shr_single_base" }}
+        controller={controller}
+      />,
+      {
+        initialEntries: ["/share/shr_single_base/p/product-roadmap-base123456"],
+      },
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open row Launch Alpha" }),
+    );
+    const drawer = await screen.findByRole("dialog");
+
+    await waitFor(() => {
+      expect(controller.getRowBodyPageContent).toHaveBeenCalledWith("row-1");
+    });
+    expect(controller.ensureRowBodyPage).not.toHaveBeenCalled();
+    expect(await within(drawer).findByText("No page content")).toBeTruthy();
+    expect(
+      within(drawer).queryByRole("button", { name: "Open as full page" }),
+    ).toBeNull();
   });
 
   it("renders Kanban BaseBoardView when view.type === 'board' with status columns, quick move, + New card, and drawer open", async () => {
@@ -1196,13 +1323,22 @@ describe("BaseView Japanese (ja-JP) localization", () => {
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "選択をクリア" })).toBeTruthy();
 
-    // 9. Row Detail Drawer renders Japanese title, fields, empty placeholders, and delete action
+    // 9. Row Detail Drawer renders Japanese title, fields, empty placeholders, full-page button, body section, and delete action
+    controller.rows[0].bodyPage = {
+      id: "body-alpha",
+      slugId: "body123456",
+      hasContent: true,
+    };
     fireEvent.click(openAlphaBtn);
     const drawer = await screen.findByRole("dialog", {
       name: "レコードの詳細",
     });
     expect(within(drawer).getByText("レコードの詳細")).toBeTruthy();
     expect(within(drawer).getByLabelText("レコードのタイトル")).toBeTruthy();
+    expect(within(drawer).getByText("本文")).toBeTruthy();
+    expect(
+      await within(drawer).findByRole("button", { name: "フルページで開く" }),
+    ).toBeTruthy();
     expect(
       within(drawer).getByRole("button", { name: "行を削除" }),
     ).toBeTruthy();

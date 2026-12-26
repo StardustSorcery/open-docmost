@@ -1697,5 +1697,14 @@
   "Wrap cells": "セルを折り返す",
   "You don't have access to this base.": "このベースへのアクセス権がありません。",
   "prop(\"...\") requires exactly 1 property name argument": "prop(\"...\") にはプロパティ名の引数が1つだけ必要です",
-  "{{count}} selected": "{{count}} 件を選択中"
+  "{{count}} selected": "{{count}} 件を選択中",
+  "Back to {{baseTitle}}": "{{baseTitle}} に戻る",
+  "Failed to load page content": "ページ本文を読み込めませんでした",
+  "Has page content": "ページ本文あり",
+  "No page content": "本文はありません",
+  "Open as full page": "フルページで開く",
+  "Preparing page content...": "ページ本文を準備中...",
+  "Row body": "本文",
+  "Row properties": "行のプロパティ",
+  "Show properties": "プロパティを表示"
 }

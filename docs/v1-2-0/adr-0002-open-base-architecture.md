@@ -100,9 +100,28 @@ Because `packages/base-formula` carries an Enterprise license, Open Base impleme
 
 ### Decision 5: Optional-Auth Read Guard & Scoped Public Share / Public Space Access
 
-- Standard `@Public()` in Docmost's `JwtAuthGuard` short-circuits Passport before populating `request.user`. Open Base introduces `OpenBaseReadAuthGuard` on `/api/bases/info`, `/api/bases/rows/query`, and `/api/bases/export-csv`:
+- Standard `@Public()` in Docmost's `JwtAuthGuard` short-circuits Passport before populating `request.user`. Open Base introduces `OpenBaseReadAuthGuard` on `/api/bases/info`, `/api/bases/rows/query`, and `/api/bases/export-csv` (plus `/api/bases/rows/page-content` and `/api/bases/rows/by-body-page`):
   - When a session cookie, Personal API Key, or `read`-scoped OAuth Bearer token is present, Passport authenticates `request.user` and `PageAccessService.validateCanViewWithPermissions` computes `{ canView: true, canEdit }`.
-  - When unauthenticated (or when a guest views `/share/...` or `/docs/...` supplying `shareId` or `spaceSlug`), `OpenBaseAccessService` verifies that public sharing/publishing is enabled, the base has no restricted ancestors, and the base is either directly shared/published or a child/embedded base of the shared host page — granting strictly `{ canView: true, canEdit: false }` and scrubbing unreferenced workspace members from `/api/bases/info`.
+  - When unauthenticated (or when a guest views `/share/...` or `/docs/...` supplying `shareId` or `spaceSlug`), `OpenBaseAccessService` verifies that public sharing/publishing is enabled, the base has no restricted ancestors, and the base is either directly shared/published or a child/embedded base of the shared host page — granting strictly `{ canView: true, canEdit: false }` and scrubbing unreferenced workspace members from `/api/bases/info` and `/api/bases/rows/by-body-page`.
+
+### Decision 6: Zero-Migration Per-Row Linked Rich-Text Docmost Pages (`cells["__pageId"]`) & Scoped Jotai Editor Isolation
+
+To give every database record a Notion-like collaborative rich-text body (editable inside `BaseRowDetailDrawer` AND navigable as a standalone Docmost page at `/s/:spaceSlug/p/:slug`) without altering PostgreSQL migrations:
+
+1. **Zero-Migration JSONB Link (`cells["__pageId"]`) & Lazy Creation**:
+   - Each linked row stores its backing `pages.id` UUID under reserved metadata key `"__pageId"` (`BASE_ROW_PAGE_ID_CELL_KEY`) inside `base_rows.cells` (`jsonb`), while the backing `pages` row is created as a standard child document of the Base (`pages.parent_page_id = basePage.id`, `pages.space_id = basePage.spaceId`, `pages.is_base = false`).
+   - Rows remain lightweight (`cells: {}`) until an editor opens a row in `BaseRowDetailDrawer` or clicks **Open as full page** (`フルページで開く`), which calls `POST /api/bases/rows/ensure-page`. `ensure-page` acquires a row-level PostgreSQL `SELECT ... FOR UPDATE` lock on `base_rows` inside a Kysely transaction so concurrent requests never create duplicate child pages.
+   - Strict `"__"` metadata hygiene rejects client attempts to write `"__*"` keys via `rows/create`, `rows/update-cells`, or `rows/move`, preserves `"__pageId"` across column type coercions and property deletions, blocks `bases/convert` on linked row body pages, and ignores `"__*"` keys in formula, filter, sort, search, and CSV iterators.
+2. **Native Tree, Permission, Trash & Public-Share Inheritance**:
+   - Because `pages.parent_page_id = basePage.id`, linked row pages automatically appear nested under the parent Base (`<IconTable />`) in the Space sidebar tree (`SpaceTree` via `withHasChildren`), display full ancestor breadcrumbs (`Parent Base / Row Title`), inherit Space/page permissions, cascade on parent Base trash/restore and space moves, and resolve cleanly in published public spaces (`/docs/:spaceSlug/p/:slug`) and subtree shares (`includeSubPages: true`).
+   - For read-only drawer viewing (including single-page shares with `includeSubPages: false` and inline `/base` embeds on shared documents), `POST /api/bases/rows/page-content` (`OpenBaseRowsReadAuthGuard`) serves the linked page's ProseMirror JSON with zero database writes.
+   - Deleting rows via `POST /api/bases/rows/delete` cascades soft-deletion (`PageRepo.removePage` / `EventName.PAGE_SOFT_DELETED`) to alive linked child pages (`parent_page_id = basePage.id`, `is_base = false`) so trashed rows never leave orphaned documents in search or the sidebar.
+3. **Bidirectional Title & Content Indicator Synchronization**:
+   - `updateCells` (and `moveRow` `groupPatch`) updates `pages.title` whenever a row's primary property (`isPrimary === true`) changes.
+   - Conversely, an `@OnEvent(EventName.PAGE_UPDATED)` listener in `rows-export/` watches updates to child pages of alive Bases (accounting for `PageService.update` emitting `{ pageIds, workspaceId: undefined }`), patches `base_rows.cells[primaryProp.id]` only when the normalized title differs (preventing ping-pong loops), refreshes `row.bodyPage.hasContent` when Hocuspocus `PersistenceExtension` flushes document edits, and broadcasts `base:row:updated` to `base-${basePage.id}` — complemented by read-time reconciliation when `pages.updated_at >= base_rows.updated_at`.
+4. **Scoped Jotai Store Isolation (`<BaseRowBodyEditor />`) for Inline `/base` Embeds**:
+   - Mounting the core `<PageEditor />` directly inside `BaseRowDetailDrawer` would overwrite global Jotai singletons (`pageEditorAtom`, `yjsSyncedAtom`, `yjsConnectionStatusAtom`, `readOnlyEditorAtom`) in the app's default store and corrupt `queryClient.setQueryData(["pages", hostSlugId])` via `useParams().pageSlug` whenever a user opens a row drawer from an **Inline `/base` embed** inside an active host `FullEditor`.
+   - Open Base solves this with `<BaseRowBodyEditor />`, which creates an isolated Jotai store (`createStore()` + `<Provider store={drawerStore}>`) hydrated with `currentUserAtom` from the outer store, mounts TipTap + Hocuspocus (`HocuspocusRoom` `page.${bodyPage.id}` via ref-counted `acquireCollabSocket()` / `releaseCollabSocket()`) without touching `useParams().pageSlug`, and leaves the host document's `pageEditorAtom`, `FixedToolbar`, `TitleEditor`, and `yjsSyncedAtom` 100% untouched.
 
 ---
 
@@ -181,6 +200,38 @@ sequenceDiagram
   WS-->>UserB: emit("message", { event: "base:row:updated", pageId, payload: { row } })
   RowsCtrl-->>UserA: 200 { data: { row }, success: true, status: 200 }
   UserB->>UserB: Patch React Query row cache without full table reload
+```
+
+### 4.3 Per-Row Rich-Text Body Lifecycle & Bidirectional Sync Sequence
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Drawer as BaseRowDetailDrawer (Scoped Jotai Store)
+  participant FullPage as Full-Page Row View (page.tsx)
+  participant RowsCtrl as OpenBaseRowsController
+  participant PageSvc as PageService / Hocuspocus
+  participant PG as PostgreSQL (base_rows + pages)
+  participant WS as OpenBaseWsService (Socket.IO)
+
+  Drawer->>RowsCtrl: POST /api/bases/rows/ensure-page { pageId, rowId }
+  RowsCtrl->>PG: SELECT * FROM base_rows WHERE id = rowId FOR UPDATE
+  RowsCtrl->>PageSvc: create(parentPageId = basePage.id, title = primaryCell, isBase = false)
+  PageSvc->>PG: INSERT INTO pages (...) RETURNING *
+  RowsCtrl->>PG: UPDATE base_rows SET cells = jsonb_set_many(cells, '{"__pageId": bodyPage.id}')
+  RowsCtrl->>WS: publishBaseEvent("base:row:updated", { row with bodyPage })
+  RowsCtrl-->>Drawer: 200 { page: IBaseRowBodyPageSummary, row, created: true }
+
+  Drawer->>PageSvc: HocuspocusRoom("page.<bodyPage.id>") Yjs sync & edit
+  PageSvc->>PG: PersistenceExtension updates pages.content & pages.text_content (emits page.updated)
+  PageSvc-->>RowsCtrl: @OnEvent("page.updated") refreshes bodyPage.hasContent = true
+  RowsCtrl->>WS: publishBaseEvent("base:row:updated", { row with bodyPage.hasContent: true })
+
+  FullPage->>RowsCtrl: POST /api/bases/rows/by-body-page { bodyPageId }
+  RowsCtrl-->>FullPage: 200 { found: true, basePage, row, properties, permissions }
+  FullPage->>PageSvc: TitleEditor POST /api/pages/update { pageId: bodyPageId, title: "New Title" }
+  PageSvc-->>RowsCtrl: @OnEvent("page.updated") patches base_rows.cells[primaryPropId] = "New Title"
+  RowsCtrl->>WS: publishBaseEvent("base:row:updated", { row })
 ```
 
 ---

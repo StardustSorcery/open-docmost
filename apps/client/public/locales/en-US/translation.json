@@ -1698,5 +1698,14 @@
   "Wrap cells": "Wrap cells",
   "You don't have access to this base.": "You don't have access to this base.",
   "prop(\"...\") requires exactly 1 property name argument": "prop(\"...\") requires exactly 1 property name argument",
-  "{{count}} selected": "{{count}} selected"
+  "{{count}} selected": "{{count}} selected",
+  "Back to {{baseTitle}}": "Back to {{baseTitle}}",
+  "Failed to load page content": "Failed to load page content",
+  "Has page content": "Has page content",
+  "No page content": "No page content",
+  "Open as full page": "Open as full page",
+  "Preparing page content...": "Preparing page content...",
+  "Row body": "Page content",
+  "Row properties": "Row properties",
+  "Show properties": "Show properties"
 }

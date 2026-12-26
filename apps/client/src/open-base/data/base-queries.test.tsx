@@ -9,6 +9,9 @@ import type { SpaceTreeNode } from "@/features/page/tree/types";
 import type {
   IBaseConvertResponse,
   IBaseInfoResponse,
+  IBaseRowByBodyPageResponse,
+  IBaseRowEnsurePageResponse,
+  IBaseRowPageContentResponse,
   IBaseRowsQueryResponse,
 } from "../types/open-base.types";
 import { baseQueryKeys } from "./base-query-keys";
@@ -18,9 +21,13 @@ import {
 } from "./public-context";
 import {
   useBaseQuery,
+  useBaseRowByBodyPageQuery,
+  useBaseRowPageContentQuery,
   useBaseRowsQuery,
   useConvertPageToBaseMutation,
   useDeleteBaseRowsMutation,
+  useEnsureBaseRowPageMutation,
+  useUpdateBasePropertyMutation,
   useUpdateBaseRowCellsMutation,
   useUpdateBaseViewMutation,
 } from "./base-queries";
@@ -38,6 +45,9 @@ const serviceMocks = vi.hoisted(() => ({
   updateBaseRowCells: vi.fn(),
   moveBaseRow: vi.fn(),
   deleteBaseRows: vi.fn(),
+  ensureBaseRowPage: vi.fn(),
+  getBaseRowPageContent: vi.fn(),
+  getBaseRowByBodyPage: vi.fn(),
   createBaseView: vi.fn(),
   updateBaseView: vi.fn(),
   deleteBaseView: vi.fn(),
@@ -476,5 +486,242 @@ describe("base-queries hooks", () => {
         queryClient,
       ),
     ).toEqual({ shareId: "shr_from_cache" });
+  });
+
+  it("supports useEnsureBaseRowPageMutation, useBaseRowPageContentQuery, useBaseRowByBodyPageQuery (disabled when !bodyPageId), and cross-cache + space tree synchronization", async () => {
+    const queryClient = createTestQueryClient();
+    const jotaiStore = createStore();
+
+    // Seed base info, rows, space tree, and child page cache
+    queryClient.setQueryData(baseQueryKeys.info("page-uuid-1"), sampleBaseInfo);
+    const rowsKey = baseQueryKeys.rows("page-uuid-1", { viewId: "view-1" });
+    queryClient.setQueryData<IBaseRowsQueryResponse>(rowsKey, {
+      rows: [
+        {
+          id: "row-1",
+          pageId: "page-uuid-1",
+          cells: { prpTitle: "Initial Row Title" },
+          computedCells: {},
+          position: "a0",
+          creatorId: "user-1",
+          lastUpdatedById: "user-1",
+          bodyPage: null,
+          workspaceId: "ws-1",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      totalCount: 1,
+      limit: 100,
+      offset: 0,
+      hasMore: false,
+      nextOffset: null,
+    });
+
+    jotaiStore.set(treeDataAtom, [
+      {
+        id: "page-uuid-1",
+        slugId: "slug123456",
+        name: "Engineering Tasks",
+        position: "a0",
+        spaceId: "space-1",
+        parentPageId: null,
+        hasChildren: false,
+        isBase: true,
+        children: [],
+      },
+    ]);
+
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <MemoryRouter initialEntries={["/s/eng/p/engineering-tasks-slug123456"]}>
+        <JotaiProvider store={jotaiStore}>
+          <QueryClientProvider client={queryClient}>
+            {children}
+          </QueryClientProvider>
+        </JotaiProvider>
+      </MemoryRouter>
+    );
+
+    // 1. useBaseRowByBodyPageQuery is disabled when bodyPageId is empty
+    const { result: disabledByBody } = renderHook(
+      () => useBaseRowByBodyPageQuery({ bodyPageId: "" }),
+      { wrapper },
+    );
+    expect(disabledByBody.current.fetchStatus).toBe("idle");
+    expect(serviceMocks.getBaseRowByBodyPage).not.toHaveBeenCalled();
+
+    // 2. useEnsureBaseRowPageMutation patches rows cache, rowPageContent cache, and marks parent Base hasChildren=true on created=true
+    const ensurePayload: IBaseRowEnsurePageResponse = {
+      created: true,
+      page: {
+        id: "body-uuid-1",
+        slugId: "body123456",
+        title: "Initial Row Title",
+        icon: null,
+        spaceId: "space-1",
+        spaceSlug: "eng",
+        hasContent: false,
+        content: null,
+        canOpenFullPage: true,
+      },
+      row: {
+        id: "row-1",
+        pageId: "page-uuid-1",
+        cells: { prpTitle: "Initial Row Title", __pageId: "body-uuid-1" },
+        computedCells: {},
+        position: "a0",
+        creatorId: "user-1",
+        lastUpdatedById: "user-1",
+        bodyPage: {
+          id: "body-uuid-1",
+          slugId: "body123456",
+          hasContent: false,
+        },
+        workspaceId: "ws-1",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    };
+    serviceMocks.ensureBaseRowPage.mockResolvedValueOnce(ensurePayload);
+
+    const { result: ensureMut } = renderHook(
+      () => useEnsureBaseRowPageMutation(),
+      { wrapper },
+    );
+    await act(async () => {
+      await ensureMut.current.mutateAsync({
+        pageId: "page-uuid-1",
+        rowId: "row-1",
+      });
+    });
+
+    expect(
+      queryClient.getQueryData<IBaseRowsQueryResponse>(rowsKey)?.rows[0]
+        .bodyPage,
+    ).toEqual({
+      id: "body-uuid-1",
+      slugId: "body123456",
+      hasContent: false,
+    });
+    expect(jotaiStore.get(treeDataAtom)[0].hasChildren).toBe(true);
+
+    // Seed child node into treeDataAtom and ["pages", ...] cache to verify title sync on cell update
+    jotaiStore.set(treeDataAtom, [
+      {
+        ...jotaiStore.get(treeDataAtom)[0],
+        children: [
+          {
+            id: "body-uuid-1",
+            slugId: "body123456",
+            name: "Initial Row Title",
+            position: "a0",
+            spaceId: "space-1",
+            parentPageId: "page-uuid-1",
+            hasChildren: false,
+            isBase: false,
+            children: [],
+          },
+        ],
+      },
+    ]);
+    queryClient.setQueryData(["pages", "body123456"], {
+      id: "body-uuid-1",
+      slugId: "body123456",
+      title: "Initial Row Title",
+    });
+
+    // 3. useBaseRowByBodyPageQuery loads row context when bodyPageId is present
+    const byBodyPayload: IBaseRowByBodyPageResponse = {
+      found: true,
+      basePage: sampleBaseInfo.page,
+      row: ensurePayload.row,
+      properties: sampleBaseInfo.properties,
+      permissions: { canView: true, canEdit: true },
+    };
+    serviceMocks.getBaseRowByBodyPage.mockResolvedValueOnce(byBodyPayload);
+
+    const { result: byBodyHook } = renderHook(
+      () => useBaseRowByBodyPageQuery({ bodyPageId: "body-uuid-1" }),
+      { wrapper },
+    );
+    await waitFor(() => expect(byBodyHook.current.isSuccess).toBe(true));
+    expect(byBodyHook.current.data?.found).toBe(true);
+
+    // 4. Updating primary cell via useUpdateBaseRowCellsMutation syncs rows, byBodyPage, ["pages", slugId], and treeDataAtom!
+    serviceMocks.updateBaseRowCells.mockResolvedValueOnce({
+      row: {
+        ...ensurePayload.row,
+        cells: { prpTitle: "Renamed From Header", __pageId: "body-uuid-1" },
+      },
+    });
+    const { result: updateCellsMut } = renderHook(
+      () => useUpdateBaseRowCellsMutation(),
+      { wrapper },
+    );
+    await act(async () => {
+      await updateCellsMut.current.mutateAsync({
+        pageId: "page-uuid-1",
+        rowId: "row-1",
+        cells: { prpTitle: "Renamed From Header" },
+      });
+    });
+
+    expect(
+      queryClient.getQueryData<IBaseRowByBodyPageResponse>(
+        baseQueryKeys.byBodyPage("body-uuid-1"),
+      )?.row?.cells.prpTitle,
+    ).toBe("Renamed From Header");
+    expect(
+      queryClient.getQueryData<{ title: string }>(["pages", "body123456"])
+        ?.title,
+    ).toBe("Renamed From Header");
+    expect(jotaiStore.get(treeDataAtom)[0].children?.[0].name).toBe(
+      "Renamed From Header",
+    );
+
+    // 5. Updating a property via useUpdateBasePropertyMutation syncs byBodyPage properties too
+    serviceMocks.updateBaseProperty.mockResolvedValueOnce({
+      property: {
+        ...sampleBaseInfo.properties[0],
+        name: "Task Title",
+      },
+      baseSchemaVersion: 2,
+    });
+    const { result: updatePropMut } = renderHook(
+      () => useUpdateBasePropertyMutation(),
+      { wrapper },
+    );
+    await act(async () => {
+      await updatePropMut.current.mutateAsync({
+        pageId: "page-uuid-1",
+        propertyId: "prpTitle",
+        name: "Task Title",
+      });
+    });
+    expect(
+      queryClient.getQueryData<IBaseRowByBodyPageResponse>(
+        baseQueryKeys.byBodyPage("body-uuid-1"),
+      )?.properties?.[0].name,
+    ).toBe("Task Title");
+
+    // 6. useBaseRowPageContentQuery fetches zero-write content when enabled
+    const contentResponse: IBaseRowPageContentResponse = {
+      page: {
+        ...ensurePayload.page,
+        hasContent: true,
+        content: { type: "doc", content: [] },
+      },
+    };
+    serviceMocks.getBaseRowPageContent.mockResolvedValueOnce(contentResponse);
+    const { result: contentHook } = renderHook(
+      () =>
+        useBaseRowPageContentQuery({
+          pageId: "page-uuid-1",
+          rowId: "row-1",
+        }),
+      { wrapper },
+    );
+    await waitFor(() => expect(contentHook.current.isSuccess).toBe(true));
+    expect(contentHook.current.data?.page?.hasContent).toBe(true);
   });
 });

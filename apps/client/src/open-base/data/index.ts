@@ -1,8 +1,18 @@
 import { registerOpenBaseControllerHook } from "../types/open-base.types";
-import { useOpenBaseDataController } from "./use-open-base-data-controller";
+import {
+  registerOpenBaseRowBodyHasContentSyncHook,
+  registerOpenBaseRowPageControllerHook,
+} from "../types/open-base-row-bridge";
+import { useSyncRowBodyHasContent } from "./base-queries";
+import {
+  useOpenBaseDataController,
+  useOpenBaseRowPageDataController,
+} from "./use-open-base-data-controller";
 
-// Bind the production TanStack Query + Socket.IO data controller hook into the frozen bridge.
+// Bind the production TanStack Query + Socket.IO data controller hooks into the decoupled bridges.
 registerOpenBaseControllerHook(useOpenBaseDataController);
+registerOpenBaseRowPageControllerHook(useOpenBaseRowPageDataController);
+registerOpenBaseRowBodyHasContentSyncHook(useSyncRowBodyHasContent);
 
 export * from "./base-api.service";
 export * from "./base-query-keys";

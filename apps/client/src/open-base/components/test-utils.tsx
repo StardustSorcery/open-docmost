@@ -1,6 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
 import React, { type ReactNode } from "react";
 import { MantineProvider } from "@mantine/core";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { render } from "@testing-library/react";
 import { vi } from "vitest";
@@ -536,6 +537,68 @@ export function createMockController(
     exportCsv: vi.fn().mockResolvedValue(undefined),
     broadcastPresence: vi.fn(),
 
+    ensureRowBodyPage: vi.fn().mockImplementation(async (rowId: string) => {
+      const targetRow = rows.find((r) => r.id === rowId) ?? rows[0];
+      const title =
+        typeof targetRow?.cells?.prpTitle === "string"
+          ? targetRow.cells.prpTitle
+          : "";
+      return {
+        created: false,
+        page: {
+          id: targetRow?.bodyPage?.id ?? `body-${rowId}`,
+          slugId: targetRow?.bodyPage?.slugId ?? "body123456",
+          title,
+          icon: null,
+          spaceId: base?.page.spaceId ?? "space-1",
+          spaceSlug: base?.page.spaceSlug ?? "engineering",
+          hasContent: targetRow?.bodyPage?.hasContent ?? false,
+          content: null,
+          canOpenFullPage: true,
+        },
+        row: {
+          ...targetRow,
+          bodyPage: {
+            id: targetRow?.bodyPage?.id ?? `body-${rowId}`,
+            slugId: targetRow?.bodyPage?.slugId ?? "body123456",
+            hasContent: targetRow?.bodyPage?.hasContent ?? false,
+          },
+        },
+      };
+    }),
+    getRowBodyPageContent: vi.fn().mockImplementation(async (rowId: string) => {
+      const targetRow = rows.find((r) => r.id === rowId);
+      if (!targetRow?.bodyPage) {
+        return { page: null };
+      }
+      return {
+        page: {
+          id: targetRow.bodyPage.id,
+          slugId: targetRow.bodyPage.slugId,
+          title:
+            typeof targetRow.cells?.prpTitle === "string"
+              ? targetRow.cells.prpTitle
+              : null,
+          icon: null,
+          spaceId: base?.page.spaceId ?? "space-1",
+          spaceSlug: base?.page.spaceSlug ?? "engineering",
+          hasContent: targetRow.bodyPage.hasContent,
+          content: targetRow.bodyPage.hasContent
+            ? {
+                type: "doc",
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [{ type: "text", text: "Read-only body text" }],
+                  },
+                ],
+              }
+            : null,
+          canOpenFullPage: true,
+        },
+      };
+    }),
+
     ...overrides,
   };
 }
@@ -583,17 +646,33 @@ export function renderWithBaseProviders(
     </>
   );
 
+  const testQueryClient = new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        staleTime: Infinity,
+        refetchOnMount: false,
+      },
+      mutations: {
+        retry: false,
+      },
+    },
+  });
+  testQueryClient.setQueryData(["collab-token"], { token: "" });
+
   return render(
-    <MantineProvider>
-      <MemoryRouter initialEntries={initialEntries}>
-        {controller ? (
-          <OpenBaseControllerContext.Provider value={controller}>
-            {content}
-          </OpenBaseControllerContext.Provider>
-        ) : (
-          content
-        )}
-      </MemoryRouter>
-    </MantineProvider>,
+    <QueryClientProvider client={testQueryClient}>
+      <MantineProvider>
+        <MemoryRouter initialEntries={initialEntries}>
+          {controller ? (
+            <OpenBaseControllerContext.Provider value={controller}>
+              {content}
+            </OpenBaseControllerContext.Provider>
+          ) : (
+            content
+          )}
+        </MemoryRouter>
+      </MantineProvider>
+    </QueryClientProvider>,
   );
 }

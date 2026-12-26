@@ -1,0 +1,199 @@
+.appRoot {
+  --row-header-border: light-dark(
+    var(--mantine-color-gray-3),
+    var(--mantine-color-dark-4)
+  );
+  --row-header-border-subtle: light-dark(
+    var(--mantine-color-gray-2),
+    var(--mantine-color-dark-5)
+  );
+  --row-header-bg: light-dark(
+    var(--mantine-color-gray-0),
+    var(--mantine-color-dark-6)
+  );
+  --row-header-pill-hover: light-dark(
+    var(--mantine-color-gray-1),
+    var(--mantine-color-dark-5)
+  );
+  --row-header-text: light-dark(
+    var(--mantine-color-gray-9),
+    var(--mantine-color-dark-0)
+  );
+  --row-header-muted: light-dark(
+    var(--mantine-color-gray-6),
+    var(--mantine-color-dark-2)
+  );
+
+  padding-top: calc(var(--page-header-height, 45px) + 16px);
+}
+
+.appRoot[data-fixed-toolbar-active="true"] {
+  padding-top: calc(var(--page-header-height, 45px) + 45px + 16px);
+}
+
+/* Seamlessly dock FullEditor underneath BaseRowPageHeader and suppress
+   EmptyPageGetStarted's Base/Kanban conversion bar on row body pages. */
+.appRoot + :global(div) {
+  margin-top: 8px !important;
+}
+
+.appRoot[data-fixed-toolbar-active="true"]
+  + :global(div)
+  > :global([data-fixed-toolbar="true"] + div[aria-hidden="true"]) {
+  display: none;
+}
+
+.appRoot + :global(div) > :global(div[contenteditable="false"]) {
+  display: none;
+}
+
+.publicRoot {
+  --row-header-border: light-dark(
+    var(--mantine-color-gray-3),
+    var(--mantine-color-dark-4)
+  );
+  --row-header-border-subtle: light-dark(
+    var(--mantine-color-gray-2),
+    var(--mantine-color-dark-5)
+  );
+  --row-header-bg: light-dark(
+    var(--mantine-color-gray-0),
+    var(--mantine-color-dark-6)
+  );
+  --row-header-pill-hover: light-dark(
+    var(--mantine-color-gray-1),
+    var(--mantine-color-dark-5)
+  );
+  --row-header-text: light-dark(
+    var(--mantine-color-gray-9),
+    var(--mantine-color-dark-0)
+  );
+  --row-header-muted: light-dark(
+    var(--mantine-color-gray-6),
+    var(--mantine-color-dark-2)
+  );
+
+  margin-top: 8px;
+  margin-bottom: 16px;
+}
+
+.appInner {
+  padding-left: 3rem;
+  padding-right: 3rem;
+
+  @media (max-width: $mantine-breakpoint-sm) {
+    padding-left: 1rem;
+    padding-right: 1rem;
+  }
+}
+
+.topBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.backPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: var(--mantine-radius-sm);
+  border: 1px solid var(--row-header-border-subtle);
+  background-color: var(--row-header-bg);
+  color: var(--row-header-muted);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+
+.backPill:hover {
+  background-color: var(--row-header-pill-hover);
+  border-color: var(--row-header-border);
+  color: var(--row-header-text);
+}
+
+.backPill:focus-visible {
+  outline: 2px solid var(--mantine-color-blue-6);
+  outline-offset: 2px;
+}
+
+.toggleButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: var(--mantine-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--row-header-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.toggleButton:hover {
+  background-color: var(--row-header-pill-hover);
+  color: var(--row-header-text);
+}
+
+.toggleButton:focus-visible {
+  outline: 2px solid var(--mantine-color-blue-6);
+  outline-offset: 2px;
+}
+
+.propertiesCard {
+  border: 1px solid var(--row-header-border-subtle);
+  border-radius: var(--mantine-radius-md);
+  background-color: var(--row-header-bg);
+  padding: 4px 14px;
+}
+
+.propertyRow {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--row-header-border-subtle);
+}
+
+.propertyRow:last-child {
+  border-bottom: 0;
+}
+
+@media (max-width: 36em) {
+  .propertyRow {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+}
+
+.propertyLabel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  color: var(--row-header-muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+@media print {
+  .appRoot,
+  .publicRoot {
+    padding-top: 0;
+  }
+}

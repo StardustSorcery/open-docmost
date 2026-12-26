@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import {
   keepPreviousData,
   useMutation,
@@ -13,6 +13,7 @@ import { treeDataAtom } from "@/features/page/tree/atoms/tree-data-atom";
 import { treeModel } from "@/features/page/tree/model/tree-model";
 import type { SpaceTreeNode } from "@/features/page/tree/types";
 import type { IPage } from "@/features/page/types/page.types";
+import type { RowBodyHasContentSyncFn } from "../types/open-base-row-bridge";
 import type {
   BaseCellPatchMap,
   BaseCellsMap,
@@ -26,13 +27,19 @@ import type {
   DeleteBasePropertyInput,
   DeleteBaseRowsInput,
   DeleteBaseViewInput,
+  EnsureBaseRowPageInput,
+  GetBaseRowByBodyPageInput,
+  GetBaseRowPageContentInput,
   IBaseInfoResponse,
   IBaseProperty,
   IBasePropertyDeleteResponse,
   IBasePropertyMoveResponse,
   IBasePropertyMutationResponse,
   IBaseRow,
+  IBaseRowByBodyPageResponse,
+  IBaseRowEnsurePageResponse,
   IBaseRowMutationResponse,
+  IBaseRowPageContentResponse,
   IBaseRowsDeleteResponse,
   IBaseRowsQueryResponse,
   IBaseView,
@@ -45,8 +52,11 @@ import type {
   UpdateBaseRowCellsInput,
   UpdateBaseViewInput,
   UseBaseQueryResult,
+  UseBaseRowByBodyPageQueryResult,
+  UseBaseRowPageContentQueryResult,
   UseConvertPageToBaseMutationResult,
   UseCreateBaseMutationResult,
+  UseEnsureBaseRowPageMutationResult,
 } from "../types/open-base.types";
 import {
   convertPageToBase,
@@ -57,7 +67,10 @@ import {
   deleteBaseProperty,
   deleteBaseRows,
   deleteBaseView,
+  ensureBaseRowPage,
   getBaseInfo,
+  getBaseRowByBodyPage,
+  getBaseRowPageContent,
   moveBaseProperty,
   moveBaseRow,
   queryBaseRows,
@@ -371,6 +384,25 @@ export function useUpdateBasePropertyMutation(): UseMutationResult<
       queryClient.invalidateQueries({
         queryKey: baseQueryKeys.rowsRoot(variables.pageId),
       });
+
+      queryClient.setQueriesData<IBaseRowByBodyPageResponse>(
+        { queryKey: baseQueryKeys.byBodyPageRoot() },
+        (old) => {
+          if (!old?.found || old.basePage?.id !== variables.pageId) {
+            return old;
+          }
+          return {
+            ...old,
+            basePage: {
+              ...old.basePage,
+              baseSchemaVersion: res.baseSchemaVersion,
+            },
+            properties: (old.properties ?? [])
+              .map((p) => (p.id === res.property.id ? res.property : p))
+              .sort(compareAsciiPosition),
+          };
+        },
+      );
     },
   });
 }
@@ -470,6 +502,39 @@ export function useDeleteBasePropertyMutation(): UseMutationResult<
       queryClient.invalidateQueries({
         queryKey: baseQueryKeys.rowsRoot(variables.pageId),
       });
+
+      queryClient.setQueriesData<IBaseRowByBodyPageResponse>(
+        { queryKey: baseQueryKeys.byBodyPageRoot() },
+        (old) => {
+          if (!old?.found || old.basePage?.id !== variables.pageId) {
+            return old;
+          }
+          const nextRow = old.row
+            ? (() => {
+                const nextCells = { ...old.row.cells };
+                const nextComputed = { ...old.row.computedCells };
+                delete nextCells[res.deletedPropertyId];
+                delete nextComputed[res.deletedPropertyId];
+                return {
+                  ...old.row,
+                  cells: nextCells,
+                  computedCells: nextComputed,
+                };
+              })()
+            : old.row;
+          return {
+            ...old,
+            basePage: {
+              ...old.basePage,
+              baseSchemaVersion: res.baseSchemaVersion,
+            },
+            properties: (old.properties ?? []).filter(
+              (p) => p.id !== res.deletedPropertyId,
+            ),
+            row: nextRow,
+          };
+        },
+      );
     },
   });
 }
@@ -507,11 +572,14 @@ export function useCreateBaseRowMutation(): UseMutationResult<
 
 interface OptimisticRowsContext {
   previousQueries: Array<[QueryKey, IBaseRowsQueryResponse | undefined]>;
+  previousByBodyPageQueries?: Array<
+    [QueryKey, IBaseRowByBodyPageResponse | undefined]
+  >;
 }
 
 /**
  * Updates row cell values via atomic `jsonb_set_many` with immediate optimistic cache
- * patching and automatic rollback on failure.
+ * patching across `rows` and `by-body-page`, plus space tree & page title synchronization.
  */
 export function useUpdateBaseRowCellsMutation(): UseMutationResult<
   IBaseRowMutationResponse,
@@ -520,6 +588,7 @@ export function useUpdateBaseRowCellsMutation(): UseMutationResult<
   OptimisticRowsContext
 > {
   const queryClient = useQueryClient();
+  const jotaiStore = useStore();
 
   return useMutation<
     IBaseRowMutationResponse,
@@ -530,11 +599,19 @@ export function useUpdateBaseRowCellsMutation(): UseMutationResult<
     mutationFn: (input) => updateBaseRowCells(input),
     onMutate: async (variables) => {
       const rootKey = baseQueryKeys.rowsRoot(variables.pageId);
-      await queryClient.cancelQueries({ queryKey: rootKey });
+      const byBodyRootKey = baseQueryKeys.byBodyPageRoot();
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: rootKey }),
+        queryClient.cancelQueries({ queryKey: byBodyRootKey }),
+      ]);
 
       const previousQueries =
         queryClient.getQueriesData<IBaseRowsQueryResponse>({
           queryKey: rootKey,
+        });
+      const previousByBodyPageQueries =
+        queryClient.getQueriesData<IBaseRowByBodyPageResponse>({
+          queryKey: byBodyRootKey,
         });
 
       queryClient.setQueriesData<IBaseRowsQueryResponse>(
@@ -556,36 +633,154 @@ export function useUpdateBaseRowCellsMutation(): UseMutationResult<
         },
       );
 
-      return { previousQueries };
-    },
-    onError: (_err, _variables, context) => {
-      if (!context?.previousQueries) return;
-      for (const [key, snapshot] of context.previousQueries) {
-        queryClient.setQueryData(key, snapshot);
-      }
-    },
-    onSuccess: (res, variables) => {
-      const rootKey = baseQueryKeys.rowsRoot(variables.pageId);
-      let hasActiveGroups = false;
-
-      queryClient.setQueriesData<IBaseRowsQueryResponse>(
-        { queryKey: rootKey },
+      queryClient.setQueriesData<IBaseRowByBodyPageResponse>(
+        { queryKey: byBodyRootKey },
         (old) => {
-          if (!old) return old;
-          if (old.groups && old.groups.length > 0) {
-            hasActiveGroups = true;
+          if (!old?.found || old.row?.id !== variables.rowId) {
+            return old;
           }
           return {
             ...old,
-            rows: old.rows.map((row) =>
-              row.id === res.row.id ? res.row : row,
-            ),
+            row: {
+              ...old.row,
+              cells: applyCellPatchMap(old.row.cells, variables.cells),
+            },
           };
         },
       );
 
-      if (hasActiveGroups) {
-        queryClient.invalidateQueries({ queryKey: rootKey });
+      return { previousQueries, previousByBodyPageQueries };
+    },
+    onError: (_err, _variables, context) => {
+      if (context?.previousQueries) {
+        for (const [key, snapshot] of context.previousQueries) {
+          queryClient.setQueryData(key, snapshot);
+        }
+      }
+      if (context?.previousByBodyPageQueries) {
+        for (const [key, snapshot] of context.previousByBodyPageQueries) {
+          queryClient.setQueryData(key, snapshot);
+        }
+      }
+    },
+    onSuccess: (res, variables) => {
+      const candidatePageIds = Array.from(
+        new Set([variables.pageId, res.row.pageId].filter(Boolean)),
+      );
+      let hasActiveGroups = false;
+
+      for (const pid of candidatePageIds) {
+        const rootKey = baseQueryKeys.rowsRoot(pid);
+        queryClient.setQueriesData<IBaseRowsQueryResponse>(
+          { queryKey: rootKey },
+          (old) => {
+            if (!old) return old;
+            if (old.groups && old.groups.length > 0) {
+              hasActiveGroups = true;
+            }
+            return {
+              ...old,
+              rows: old.rows.map((row) =>
+                row.id === res.row.id ? res.row : row,
+              ),
+            };
+          },
+        );
+        if (hasActiveGroups) {
+          queryClient.invalidateQueries({ queryKey: rootKey });
+        }
+      }
+
+      let resolvedPrimaryProp: IBaseProperty | undefined;
+      queryClient.setQueriesData<IBaseRowByBodyPageResponse>(
+        { queryKey: baseQueryKeys.byBodyPageRoot() },
+        (old) => {
+          if (!old?.found || old.row?.id !== res.row.id) {
+            return old;
+          }
+          if (!resolvedPrimaryProp) {
+            resolvedPrimaryProp = old.properties?.find((p) => p.isPrimary);
+          }
+          return {
+            ...old,
+            row: res.row,
+          };
+        },
+      );
+
+      if (!resolvedPrimaryProp) {
+        for (const pid of candidatePageIds) {
+          const infos = queryClient.getQueriesData<IBaseInfoResponse>({
+            queryKey: baseQueryKeys.infoRoot(pid),
+          });
+          for (const [, info] of infos) {
+            const primary = info?.properties?.find((p) => p.isPrimary);
+            if (primary) {
+              resolvedPrimaryProp = primary;
+              break;
+            }
+          }
+          if (resolvedPrimaryProp) break;
+        }
+      }
+
+      if (
+        resolvedPrimaryProp &&
+        Object.prototype.hasOwnProperty.call(
+          variables.cells,
+          resolvedPrimaryProp.id,
+        ) &&
+        res.row.bodyPage?.id
+      ) {
+        const nextTitle =
+          typeof res.row.cells[resolvedPrimaryProp.id] === "string"
+            ? (res.row.cells[resolvedPrimaryProp.id] as string)
+            : "";
+        const bodyPageId = res.row.bodyPage.id;
+        const bodySlugId = res.row.bodyPage.slugId;
+
+        for (const pageKey of Array.from(
+          new Set([bodyPageId, bodySlugId].filter(Boolean)),
+        )) {
+          queryClient.setQueryData<Partial<IPage>>(
+            ["pages", pageKey],
+            (existing) =>
+              existing
+                ? {
+                    ...existing,
+                    title: nextTitle,
+                  }
+                : existing,
+          );
+        }
+
+        for (const pid of candidatePageIds) {
+          queryClient.setQueriesData<IBaseRowPageContentResponse>(
+            { queryKey: baseQueryKeys.rowPageContentRoot(pid) },
+            (old) =>
+              old?.page?.id === bodyPageId
+                ? {
+                    ...old,
+                    page: {
+                      ...old.page,
+                      title: nextTitle,
+                    },
+                  }
+                : old,
+          );
+        }
+
+        const currentTree = jotaiStore.get(treeDataAtom);
+        if (currentTree.length > 0 && treeModel.find(currentTree, bodyPageId)) {
+          jotaiStore.set(
+            treeDataAtom,
+            treeModel.update(currentTree, bodyPageId, {
+              name: nextTitle,
+            } as Partial<SpaceTreeNode>),
+          );
+        }
+
+        queryClient.invalidateQueries({ queryKey: ["sidebar-pages"] });
       }
     },
   });
@@ -690,6 +885,7 @@ export function useDeleteBaseRowsMutation(): UseMutationResult<
   OptimisticRowsContext
 > {
   const queryClient = useQueryClient();
+  const jotaiStore = useStore();
 
   return useMutation<
     IBaseRowsDeleteResponse,
@@ -736,7 +932,7 @@ export function useDeleteBaseRowsMutation(): UseMutationResult<
         queryClient.setQueryData(key, snapshot);
       }
     },
-    onSuccess: (res, variables) => {
+    onSuccess: (res, variables, context) => {
       const rootKey = baseQueryKeys.rowsRoot(variables.pageId);
       const deletedSet = new Set(res.deletedRowIds);
       let needsRefetch = false;
@@ -762,8 +958,270 @@ export function useDeleteBaseRowsMutation(): UseMutationResult<
       if (needsRefetch) {
         queryClient.invalidateQueries({ queryKey: rootKey });
       }
+
+      const deletedBodyPageIds = new Set<string>();
+      for (const [, snapshot] of context?.previousQueries ?? []) {
+        for (const row of snapshot?.rows ?? []) {
+          if (deletedSet.has(row.id) && row.bodyPage?.id) {
+            deletedBodyPageIds.add(row.bodyPage.id);
+          }
+        }
+      }
+
+      if (deletedBodyPageIds.size > 0) {
+        let nextTree = jotaiStore.get(treeDataAtom);
+        if (nextTree.length > 0) {
+          for (const bodyPageId of deletedBodyPageIds) {
+            nextTree = treeModel.remove(nextTree, bodyPageId);
+          }
+          jotaiStore.set(treeDataAtom, nextTree);
+        }
+        queryClient.invalidateQueries({ queryKey: ["sidebar-pages"] });
+        queryClient.invalidateQueries({
+          queryKey: baseQueryKeys.byBodyPageRoot(),
+        });
+      }
     },
   });
+}
+
+/**
+ * Lazily ensures an alive linked Docmost child page (`cells["__pageId"]`) for a row
+ * and synchronizes `rows`, `rowPageContent`, `byBodyPage`, and `SpaceTree` caches.
+ */
+export function useEnsureBaseRowPageMutation(): UseEnsureBaseRowPageMutationResult {
+  const queryClient = useQueryClient();
+  const jotaiStore = useStore();
+
+  return useMutation({
+    mutationFn: (input: EnsureBaseRowPageInput) => ensureBaseRowPage(input),
+    onSuccess: (res: IBaseRowEnsurePageResponse, variables) => {
+      const candidatePageIds = Array.from(
+        new Set([variables.pageId, res.row.pageId].filter(Boolean)),
+      );
+
+      for (const pid of candidatePageIds) {
+        queryClient.setQueriesData<IBaseRowsQueryResponse>(
+          { queryKey: baseQueryKeys.rowsRoot(pid) },
+          (old) => {
+            if (!old) return old;
+            return {
+              ...old,
+              rows: old.rows.map((r) => (r.id === res.row.id ? res.row : r)),
+            };
+          },
+        );
+      }
+
+      queryClient.invalidateQueries({
+        queryKey: baseQueryKeys.rowPageContentRoot(res.row.pageId),
+      });
+
+      queryClient.setQueriesData<IBaseRowByBodyPageResponse>(
+        { queryKey: baseQueryKeys.byBodyPageRoot() },
+        (old) =>
+          old?.found && old.row?.id === res.row.id
+            ? { ...old, row: res.row }
+            : old,
+      );
+
+      if (res.created) {
+        const currentTree = jotaiStore.get(treeDataAtom);
+        if (
+          currentTree.length > 0 &&
+          treeModel.find(currentTree, res.row.pageId)
+        ) {
+          jotaiStore.set(
+            treeDataAtom,
+            treeModel.update(currentTree, res.row.pageId, {
+              hasChildren: true,
+            } as Partial<SpaceTreeNode>),
+          );
+        }
+
+        queryClient.invalidateQueries({ queryKey: ["sidebar-pages"] });
+        queryClient.invalidateQueries({
+          queryKey: ["root-sidebar-pages", res.page.spaceId],
+        });
+        queryClient.invalidateQueries({ queryKey: ["root-sidebar-pages"] });
+        queryClient.invalidateQueries({
+          queryKey: ["recent-changes", res.page.spaceId],
+        });
+      }
+    },
+  });
+}
+
+/**
+ * Fetches zero-write read-only ProseMirror content & metadata for a row's linked child page.
+ */
+export function useBaseRowPageContentQuery(
+  input: GetBaseRowPageContentInput,
+  options?: { enabled?: boolean },
+): UseBaseRowPageContentQueryResult {
+  const explicitPublic: BasePublicAccessContext | undefined =
+    input.shareId || input.spaceSlug
+      ? { shareId: input.shareId, spaceSlug: input.spaceSlug }
+      : undefined;
+  const resolvedPublicContext = useResolvedPublicContext(explicitPublic);
+  const normalizedPageId = input.pageId?.trim() ?? "";
+  const normalizedRowId = input.rowId?.trim() ?? "";
+  const isEnabled =
+    Boolean(normalizedPageId) &&
+    Boolean(normalizedRowId) &&
+    (options?.enabled ?? true);
+
+  return useQuery<IBaseRowPageContentResponse, Error>({
+    queryKey: baseQueryKeys.rowPageContent(
+      normalizedPageId,
+      normalizedRowId,
+      resolvedPublicContext,
+    ),
+    queryFn: () =>
+      getBaseRowPageContent({
+        pageId: normalizedPageId,
+        rowId: normalizedRowId,
+        ...resolvedPublicContext,
+      }),
+    enabled: isEnabled,
+  });
+}
+
+/**
+ * Reverse lookup for full-page row rendering (`<BaseRowPageHeader />`).
+ * Disabled whenever `bodyPageId` is empty.
+ */
+export function useBaseRowByBodyPageQuery(
+  input: GetBaseRowByBodyPageInput,
+  options?: { enabled?: boolean },
+): UseBaseRowByBodyPageQueryResult;
+export function useBaseRowByBodyPageQuery(
+  bodyPageId: string,
+  publicContext?: BasePublicAccessContext,
+  options?: { enabled?: boolean },
+): UseBaseRowByBodyPageQueryResult;
+export function useBaseRowByBodyPageQuery(
+  inputOrBodyPageId: GetBaseRowByBodyPageInput | string,
+  publicContextOrOptions?: BasePublicAccessContext | { enabled?: boolean },
+  maybeOptions?: { enabled?: boolean },
+): UseBaseRowByBodyPageQueryResult {
+  const isStringArg = typeof inputOrBodyPageId === "string";
+  const rawBodyPageId = isStringArg
+    ? inputOrBodyPageId
+    : inputOrBodyPageId.bodyPageId;
+  const explicitPublic: BasePublicAccessContext | undefined = isStringArg
+    ? (publicContextOrOptions as BasePublicAccessContext | undefined)
+    : inputOrBodyPageId.shareId || inputOrBodyPageId.spaceSlug
+      ? {
+          shareId: inputOrBodyPageId.shareId,
+          spaceSlug: inputOrBodyPageId.spaceSlug,
+        }
+      : undefined;
+  const options = isStringArg
+    ? maybeOptions
+    : (publicContextOrOptions as { enabled?: boolean } | undefined);
+
+  const resolvedPublicContext = useResolvedPublicContext(explicitPublic);
+  const normalizedBodyPageId = rawBodyPageId?.trim() ?? "";
+  const isEnabled = Boolean(normalizedBodyPageId) && (options?.enabled ?? true);
+
+  return useQuery<IBaseRowByBodyPageResponse, Error>({
+    queryKey: baseQueryKeys.byBodyPage(
+      normalizedBodyPageId,
+      resolvedPublicContext,
+    ),
+    queryFn: () =>
+      getBaseRowByBodyPage({
+        bodyPageId: normalizedBodyPageId,
+        ...resolvedPublicContext,
+      }),
+    enabled: isEnabled,
+  });
+}
+
+/**
+ * Optimistically patches `row.bodyPage.hasContent` across `rows`, `rowPageContent`,
+ * and `byBodyPage` caches when the drawer TipTap editor transitions between empty & non-empty.
+ */
+export function useSyncRowBodyHasContent(): RowBodyHasContentSyncFn {
+  const queryClient = useQueryClient();
+
+  return useCallback<RowBodyHasContentSyncFn>(
+    ({ basePageId, rowId, bodyPageId, hasContent }) => {
+      if (!bodyPageId) return;
+
+      const rowsQueryFilterKey = basePageId
+        ? baseQueryKeys.rowsRoot(basePageId)
+        : baseQueryKeys.all;
+
+      queryClient.setQueriesData<IBaseRowsQueryResponse>(
+        { queryKey: rowsQueryFilterKey },
+        (old) => {
+          if (!old || !Array.isArray(old.rows)) return old;
+          let changed = false;
+          const nextRows = old.rows.map((row) => {
+            const matches =
+              (rowId && row.id === rowId) || row.bodyPage?.id === bodyPageId;
+            if (!matches || !row.bodyPage) {
+              return row;
+            }
+            if (row.bodyPage.hasContent === hasContent) {
+              return row;
+            }
+            changed = true;
+            return {
+              ...row,
+              bodyPage: {
+                ...row.bodyPage,
+                hasContent,
+              },
+            };
+          });
+          return changed ? { ...old, rows: nextRows } : old;
+        },
+      );
+
+      if (basePageId) {
+        queryClient.setQueriesData<IBaseRowPageContentResponse>(
+          { queryKey: baseQueryKeys.rowPageContentRoot(basePageId) },
+          (old) =>
+            old?.page?.id === bodyPageId && old.page.hasContent !== hasContent
+              ? {
+                  ...old,
+                  page: {
+                    ...old.page,
+                    hasContent,
+                  },
+                }
+              : old,
+        );
+      }
+
+      queryClient.setQueriesData<IBaseRowByBodyPageResponse>(
+        { queryKey: baseQueryKeys.byBodyPageRoot() },
+        (old) => {
+          if (
+            !old?.found ||
+            old.row?.bodyPage?.id !== bodyPageId ||
+            old.row.bodyPage.hasContent === hasContent
+          ) {
+            return old;
+          }
+          return {
+            ...old,
+            row: {
+              ...old.row,
+              bodyPage: {
+                ...old.row.bodyPage,
+                hasContent,
+              },
+            },
+          };
+        },
+      );
+    },
+    [queryClient],
+  );
 }
 
 export function useCreateBaseViewMutation(): UseMutationResult<

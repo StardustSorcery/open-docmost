@@ -25,7 +25,10 @@ import {
   IOpenBaseRealtimePublisher,
 } from '../../open-base.interfaces';
 import { BaseRowRecord, OpenBaseRowsRepo } from '../repos/open-base-rows.repo';
-import { OpenBaseRowsService } from './open-base-rows.service';
+import {
+  computeBodyPageHasContent,
+  OpenBaseRowsService,
+} from './open-base-rows.service';
 
 const NOW_ISO = '2026-06-15T12:00:00.000Z';
 const WORKSPACE_ID = '01950000-0000-7000-8000-000000000001';
@@ -1791,6 +1794,813 @@ describe('OpenBaseRowsService & OpenBaseRowsRepo', () => {
         })
         .compile();
       expect(eqEmptyNumCompiled.sql).toContain('FALSE');
+    });
+  });
+
+  describe('Part 2: Per-Row Linked Rich-Text Body Pages (cells["__pageId"], endpoints, sync & cascade)', () => {
+    const BODY_PAGE_1_ID = '01950000-0000-7000-8000-000000000601';
+    const BODY_PAGE_2_ID = '01950000-0000-7000-8000-000000000602';
+    const ROW_1_UUID = '01950000-0000-7000-8000-000000000701';
+    const ROW_2_UUID = '01950000-0000-7000-8000-000000000702';
+
+    let mockPageService: { create: jest.Mock };
+    let mockPageRepo: { removePage: jest.Mock };
+    let mockPageAccessService: {
+      validateCanView: jest.Mock;
+      validateCanViewWithPermissions: jest.Mock;
+    };
+    let mockPagePermissionRepo: { filterAccessiblePageIds: jest.Mock };
+    let mockEventEmitter: { emit: jest.Mock };
+    let storeBodyPages: Map<
+      string,
+      {
+        id: string;
+        slugId: string;
+        title: string | null;
+        icon: string | null;
+        spaceId: string;
+        spaceSlug?: string;
+        workspaceId: string;
+        parentPageId: string | null;
+        isBase: boolean;
+        isLocked?: boolean;
+        content: Record<string, unknown> | null;
+        textContent: string | null;
+        lastUpdatedById: string | null;
+        updatedAt: Date;
+        deletedAt: Date | null;
+        hasDirectRestriction?: boolean;
+      }
+    >;
+
+    beforeEach(() => {
+      storeBodyPages = new Map();
+      mockPageService = {
+        create: jest.fn(async (userId, workspaceId, dto, _trx, isBase) => {
+          const created = {
+            id: BODY_PAGE_1_ID,
+            slugId: 'rowbody001',
+            title: dto.title ?? '',
+            icon: dto.icon ?? null,
+            spaceId: dto.spaceId,
+            spaceSlug: 'product',
+            workspaceId,
+            parentPageId: dto.parentPageId ?? null,
+            isBase: Boolean(isBase),
+            isLocked: false,
+            content: null,
+            textContent: null,
+            lastUpdatedById: userId,
+            updatedAt: new Date(NOW_ISO),
+            deletedAt: null,
+            hasDirectRestriction: false,
+          };
+          storeBodyPages.set(created.id, created);
+          return created;
+        }),
+      };
+      mockPageRepo = {
+        removePage: jest.fn(async (pageId: string) => {
+          const p = storeBodyPages.get(pageId);
+          if (p) {
+            p.deletedAt = new Date(NOW_ISO);
+          }
+        }),
+      };
+      mockPageAccessService = {
+        validateCanView: jest.fn().mockResolvedValue(undefined),
+        validateCanViewWithPermissions: jest.fn().mockResolvedValue({
+          canEdit: true,
+          hasRestriction: false,
+        }),
+      };
+      mockPagePermissionRepo = {
+        filterAccessiblePageIds: jest.fn(async ({ pageIds }) => pageIds),
+      };
+      mockEventEmitter = {
+        emit: jest.fn(),
+      };
+
+      const computeHasContent = (
+        textContent: string | null,
+        content: Record<string, unknown> | null,
+      ): boolean => {
+        if (typeof textContent === 'string' && textContent.trim().length > 0) {
+          return true;
+        }
+        const blocks = Array.isArray((content as any)?.content)
+          ? (content as any).content
+          : [];
+        if (blocks.length > 1) return true;
+        if (blocks.length === 1) {
+          const b0 = blocks[0];
+          if (b0?.type !== 'paragraph' && b0?.type !== 'heading') return true;
+          return Array.isArray(b0?.content) && b0.content.length > 0;
+        }
+        return false;
+      };
+
+      Object.assign(repo, {
+        findAliveRowByIdForUpdate: jest.fn(async (pageId, rowId) =>
+          repo.findAliveRowById(pageId, rowId),
+        ),
+        findSpaceSlugById: jest.fn(async () => 'product'),
+        findAliveBodyPageIndicatorsByIds: jest.fn(
+          async ({ workspaceId, basePageId, pageIds }) => {
+            const out: any[] = [];
+            for (const pid of pageIds) {
+              const p = storeBodyPages.get(pid);
+              if (
+                p &&
+                !p.deletedAt &&
+                p.workspaceId === workspaceId &&
+                p.parentPageId === basePageId &&
+                !p.isBase
+              ) {
+                out.push({
+                  id: p.id,
+                  slugId: p.slugId,
+                  title: p.title,
+                  updatedAt: p.updatedAt,
+                  hasContent: computeHasContent(p.textContent, p.content),
+                  hasDirectRestriction: Boolean(p.hasDirectRestriction),
+                });
+              }
+            }
+            return out;
+          },
+        ),
+        findAliveBodyPageById: jest.fn(
+          async ({ workspaceId, basePageId, bodyPageId }) => {
+            const p = storeBodyPages.get(bodyPageId);
+            if (
+              !p ||
+              p.deletedAt ||
+              p.workspaceId !== workspaceId ||
+              p.parentPageId !== basePageId ||
+              p.isBase
+            ) {
+              return null;
+            }
+            return { ...p };
+          },
+        ),
+        findAlivePageByIdOrSlugForRowLookup: jest.fn(
+          async (idOrSlug: string, workspaceId: string) => {
+            for (const p of storeBodyPages.values()) {
+              if (
+                !p.deletedAt &&
+                p.workspaceId === workspaceId &&
+                (p.id === idOrSlug || p.slugId === idOrSlug)
+              ) {
+                return { ...p };
+              }
+            }
+            return null;
+          },
+        ),
+        findAliveRowByBodyPageId: jest.fn(
+          async (basePageId: string, bodyPageId: string) => {
+            const rows = (storeRows.get(basePageId) ?? []).filter(
+              (r) => !r.deletedAt,
+            );
+            return rows.find((r) => r.cells['__pageId'] === bodyPageId) ?? null;
+          },
+        ),
+        findAliveRowsLinkingBodyPage: jest.fn(
+          async (basePageId: string, bodyPageId: string) => {
+            return (storeRows.get(basePageId) ?? []).filter(
+              (r) => !r.deletedAt && r.cells['__pageId'] === bodyPageId,
+            );
+          },
+        ),
+        syncAliveBodyPageTitle: jest.fn(
+          async ({
+            workspaceId,
+            basePageId,
+            bodyPageId,
+            nextTitle,
+            userId,
+          }) => {
+            const p = storeBodyPages.get(bodyPageId);
+            if (
+              !p ||
+              p.deletedAt ||
+              p.workspaceId !== workspaceId ||
+              p.parentPageId !== basePageId ||
+              p.isBase ||
+              p.title === nextTitle
+            ) {
+              return false;
+            }
+            p.title = nextTitle;
+            p.lastUpdatedById = userId;
+            p.updatedAt = new Date(NOW_ISO);
+            return true;
+          },
+        ),
+        findVerifiedAliveChildBodyPageIds: jest.fn(
+          async ({ workspaceId, basePageId, pageIds }) => {
+            return pageIds.filter((pid: string) => {
+              const p = storeBodyPages.get(pid);
+              return Boolean(
+                p &&
+                !p.deletedAt &&
+                p.workspaceId === workspaceId &&
+                p.parentPageId === basePageId &&
+                !p.isBase,
+              );
+            });
+          },
+        ),
+        findBodyPagesWithParentBaseForSync: jest.fn(
+          async (pageIds: string[]) => {
+            const out: any[] = [];
+            for (const idOrSlug of pageIds) {
+              for (const p of storeBodyPages.values()) {
+                if (
+                  !p.deletedAt &&
+                  !p.isBase &&
+                  p.parentPageId === BASE_PAGE_ID &&
+                  (p.id === idOrSlug || p.slugId === idOrSlug)
+                ) {
+                  out.push({
+                    id: p.id,
+                    slugId: p.slugId,
+                    title: p.title,
+                    lastUpdatedById: p.lastUpdatedById,
+                    workspaceId: p.workspaceId,
+                    basePageId: BASE_PAGE_ID,
+                    baseSchemaVersion: 3,
+                    hasContent: computeHasContent(p.textContent, p.content),
+                  });
+                }
+              }
+            }
+            return out;
+          },
+        ),
+        findAliveRowsByLinkedBodyPageIds: jest.fn(async (pageIds: string[]) => {
+          const set = new Set(pageIds);
+          const out: any[] = [];
+          for (const [bId, rows] of storeRows.entries()) {
+            for (const r of rows) {
+              const linked = r.cells['__pageId'];
+              if (
+                !r.deletedAt &&
+                typeof linked === 'string' &&
+                set.has(linked)
+              ) {
+                out.push({
+                  row: r,
+                  basePageId: bId,
+                  baseSchemaVersion: 3,
+                });
+              }
+            }
+          }
+          return out;
+        }),
+        findActiveSpaceMembersForRowContext: jest.fn(async () => [
+          {
+            id: USER_ALICE_ID,
+            name: 'Alice',
+            avatarUrl: '/a.png',
+            email: 'alice@example.com',
+          },
+        ]),
+        findAccessibleSpacePagesForRowContext: jest.fn(async () => [
+          {
+            id: DOC_PAGE_1_ID,
+            slugId: 'specdoc001',
+            title: 'Architecture Spec',
+            icon: null,
+            spaceId: '01950000-0000-7000-8000-000000000999',
+            isBase: false,
+          },
+        ]),
+        findReferencedUserIdsInBaseRows: jest.fn(async () => [USER_ALICE_ID]),
+        findPublicUserSummariesByIds: jest.fn(async () => [
+          {
+            id: USER_ALICE_ID,
+            name: 'Alice',
+            avatarUrl: '/a.png',
+          },
+        ]),
+        findPublicAccessiblePagesForRowContext: jest.fn(async () => []),
+      });
+
+      service = new (OpenBaseRowsService as any)(
+        repo,
+        accessService,
+        formulaEngine,
+        cellCoercer,
+        realtimePublisher,
+        mockPageService,
+        mockPageRepo,
+        mockPageAccessService,
+        mockPagePermissionRepo,
+        mockEventEmitter,
+      );
+    });
+
+    it('rejects any client cell key starting with "__" in createRow, updateCells, and moveRow (groupPatch)', async () => {
+      expect(computeBodyPageHasContent(null, null)).toBe(false);
+      expect(
+        computeBodyPageHasContent('   \n\t  ', {
+          type: 'doc',
+          content: [{ type: 'paragraph' }],
+        }),
+      ).toBe(false);
+      expect(
+        computeBodyPageHasContent('', {
+          type: 'doc',
+          content: [{ type: 'heading', attrs: { level: 1 } }],
+        }),
+      ).toBe(false);
+      expect(computeBodyPageHasContent('Hello world', null)).toBe(true);
+      expect(
+        computeBodyPageHasContent('', {
+          type: 'doc',
+          content: [{ type: 'image', attrs: { src: '/a.png' } }],
+        }),
+      ).toBe(true);
+      expect(
+        computeBodyPageHasContent('', {
+          type: 'doc',
+          content: [{ type: 'horizontalRule' }],
+        }),
+      ).toBe(true);
+      expect(
+        computeBodyPageHasContent('', {
+          type: 'doc',
+          content: [{ type: 'paragraph' }, { type: 'paragraph' }],
+        }),
+      ).toBe(true);
+
+      storeRows.set(BASE_PAGE_ID, [
+        makeRowRecord(ROW_1_UUID, 'a0', { prp_title: 'Task 1' }),
+        makeRowRecord(ROW_2_UUID, 'a1', { prp_title: 'Task 2' }),
+      ]);
+
+      await expect(
+        service.createRow(
+          {
+            pageId: BASE_PAGE_ID,
+            cells: { __pageId: BODY_PAGE_1_ID },
+          },
+          makeWorkspace(),
+          makeUser(),
+        ),
+      ).rejects.toThrow(
+        new BadRequestException(
+          'Reserved metadata cell key cannot be written directly',
+        ),
+      );
+
+      await expect(
+        service.updateCells(
+          {
+            pageId: BASE_PAGE_ID,
+            rowId: ROW_1_UUID,
+            cells: { __customMeta: 'forbidden' },
+          },
+          makeWorkspace(),
+          makeUser(),
+        ),
+      ).rejects.toThrow(
+        new BadRequestException(
+          'Reserved metadata cell key cannot be written directly',
+        ),
+      );
+
+      await expect(
+        service.moveRow(
+          {
+            pageId: BASE_PAGE_ID,
+            rowId: ROW_2_UUID,
+            beforeRowId: ROW_1_UUID,
+            groupPatch: { __pageId: null },
+          },
+          makeWorkspace(),
+          makeUser(),
+        ),
+      ).rejects.toThrow(
+        new BadRequestException(
+          'Reserved metadata cell key cannot be written directly',
+        ),
+      );
+    });
+
+    it('lazily creates a child body page via ensureRowPage with FOR UPDATE lock, broadcasts base:row:updated, and is idempotent on repeat calls', async () => {
+      storeRows.set(BASE_PAGE_ID, [
+        makeRowRecord(ROW_1_UUID, 'a0', {
+          prp_title: 'Design Row Architecture',
+          prp_score: 15,
+        }),
+      ]);
+
+      const first = await (service as any).ensureRowPage(
+        { pageId: BASE_PAGE_ID, rowId: ROW_1_UUID },
+        makeWorkspace(),
+        makeUser(),
+      );
+
+      expect((repo as any).findAliveRowByIdForUpdate).toHaveBeenCalledWith(
+        BASE_PAGE_ID,
+        ROW_1_UUID,
+        expect.anything(),
+      );
+      expect(mockPageService.create).toHaveBeenCalledTimes(1);
+      expect(mockPageService.create).toHaveBeenCalledWith(
+        USER_ALICE_ID,
+        WORKSPACE_ID,
+        expect.objectContaining({
+          parentPageId: BASE_PAGE_ID,
+          title: 'Design Row Architecture',
+        }),
+        expect.anything(),
+        false,
+      );
+      expect(first.created).toBe(true);
+      expect(first.page).toEqual(
+        expect.objectContaining({
+          id: BODY_PAGE_1_ID,
+          slugId: 'rowbody001',
+          title: 'Design Row Architecture',
+          spaceSlug: 'product',
+          hasContent: false,
+          canOpenFullPage: true,
+        }),
+      );
+      expect(first.row.cells['__pageId']).toBe(BODY_PAGE_1_ID);
+      expect(first.row.computedCells['prp_formula']).toBe(30);
+      expect(first.row.bodyPage).toEqual({
+        id: BODY_PAGE_1_ID,
+        slugId: 'rowbody001',
+        hasContent: false,
+      });
+      expect(realtimePublisher.publishBaseEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'base:row:updated',
+          pageId: BASE_PAGE_ID,
+          payload: expect.objectContaining({
+            rowId: ROW_1_UUID,
+            cellsPatch: { __pageId: BODY_PAGE_1_ID },
+          }),
+        }),
+      );
+
+      // Second call is idempotent: created=false, no duplicate page creation or broadcast
+      realtimePublisher.publishBaseEvent.mockClear();
+      const second = await (service as any).ensureRowPage(
+        { pageId: BASE_PAGE_ID, rowId: ROW_1_UUID },
+        makeWorkspace(),
+        makeUser(),
+      );
+      expect(second.created).toBe(false);
+      expect(second.page.id).toBe(BODY_PAGE_1_ID);
+      expect(mockPageService.create).toHaveBeenCalledTimes(1);
+      expect(realtimePublisher.publishBaseEvent).not.toHaveBeenCalled();
+    });
+
+    it('enriches IBaseRow.bodyPage across queryRows, updateCells, and moveRow, hiding restricted child pages from unauthorized/public callers', async () => {
+      storeBodyPages.set(BODY_PAGE_1_ID, {
+        id: BODY_PAGE_1_ID,
+        slugId: 'rowbody001',
+        title: 'Task 1',
+        icon: null,
+        spaceId: '01950000-0000-7000-8000-000000000999',
+        spaceSlug: 'product',
+        workspaceId: WORKSPACE_ID,
+        parentPageId: BASE_PAGE_ID,
+        isBase: false,
+        content: {
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [{ type: 'text', text: 'Detailed spec body' }],
+            },
+          ],
+        },
+        textContent: 'Detailed spec body',
+        lastUpdatedById: USER_ALICE_ID,
+        updatedAt: new Date(NOW_ISO),
+        deletedAt: null,
+        hasDirectRestriction: true,
+      });
+
+      storeRows.set(BASE_PAGE_ID, [
+        makeRowRecord(ROW_1_UUID, 'a0', {
+          prp_title: 'Task 1',
+          __pageId: BODY_PAGE_1_ID,
+        }),
+        makeRowRecord(ROW_2_UUID, 'a1', {
+          prp_title: 'Task 2',
+        }),
+      ]);
+
+      // Authenticated user with access sees bodyPage.hasContent = true
+      const authedQuery = await service.queryRows(
+        { pageId: BASE_PAGE_ID, search: 'Task' },
+        makeWorkspace(),
+        makeUser(),
+      );
+      expect(authedQuery.rows[0].bodyPage).toEqual({
+        id: BODY_PAGE_1_ID,
+        slugId: 'rowbody001',
+        hasContent: true,
+      });
+      expect(authedQuery.rows[1].bodyPage).toBeNull();
+
+      // Public share access hides child bodyPage when hasDirectRestriction is true
+      accessService.resolveReadAccess.mockResolvedValueOnce({
+        page: makeBasePage(BASE_PAGE_ID),
+        canView: true,
+        canEdit: false,
+        hasRestriction: false,
+        isPublicAccess: true,
+        share: {
+          id: 'shr-1',
+          key: 'pub-key',
+          pageId: BASE_PAGE_ID,
+          includeSubPages: true,
+        },
+      });
+      const pubQuery = await service.queryRows(
+        { pageId: BASE_PAGE_ID, shareId: 'pub-key', search: 'Task' },
+        makeWorkspace(),
+        null,
+      );
+      expect(pubQuery.rows[0].bodyPage).toBeNull();
+
+      // updateCells and moveRow preserve row.bodyPage on response & realtime payload
+      storeBodyPages.get(BODY_PAGE_1_ID)!.hasDirectRestriction = false;
+      const updated = await service.updateCells(
+        {
+          pageId: BASE_PAGE_ID,
+          rowId: ROW_1_UUID,
+          cells: { prp_score: 9 },
+        },
+        makeWorkspace(),
+        makeUser(),
+      );
+      expect(updated.row.bodyPage).toEqual({
+        id: BODY_PAGE_1_ID,
+        slugId: 'rowbody001',
+        hasContent: true,
+      });
+
+      const moved = await service.moveRow(
+        {
+          pageId: BASE_PAGE_ID,
+          rowId: ROW_1_UUID,
+          afterRowId: ROW_2_UUID,
+        },
+        makeWorkspace(),
+        makeUser(),
+      );
+      expect(moved.row.bodyPage).toEqual({
+        id: BODY_PAGE_1_ID,
+        slugId: 'rowbody001',
+        hasContent: true,
+      });
+    });
+
+    it('resolves getRowPageContent and findRowByBodyPage with zero DB writes, public share canOpenFullPage rules, and email redaction', async () => {
+      storeBodyPages.set(BODY_PAGE_1_ID, {
+        id: BODY_PAGE_1_ID,
+        slugId: 'rowbody001',
+        title: 'Fresh Page Title',
+        icon: '📝',
+        spaceId: '01950000-0000-7000-8000-000000000999',
+        spaceSlug: 'product',
+        workspaceId: WORKSPACE_ID,
+        parentPageId: BASE_PAGE_ID,
+        isBase: false,
+        content: {
+          type: 'doc',
+          content: [{ type: 'image', attrs: { src: '/img.png' } }],
+        },
+        textContent: '',
+        lastUpdatedById: USER_ALICE_ID,
+        updatedAt: new Date('2026-06-20T00:00:00.000Z'),
+        deletedAt: null,
+        hasDirectRestriction: false,
+      });
+      storeBodyPages.set(BODY_PAGE_2_ID, {
+        id: BODY_PAGE_2_ID,
+        slugId: 'normalchild',
+        title: 'Normal Subpage Under Base',
+        icon: null,
+        spaceId: '01950000-0000-7000-8000-000000000999',
+        spaceSlug: 'product',
+        workspaceId: WORKSPACE_ID,
+        parentPageId: BASE_PAGE_ID,
+        isBase: false,
+        content: null,
+        textContent: null,
+        lastUpdatedById: USER_ALICE_ID,
+        updatedAt: new Date(NOW_ISO),
+        deletedAt: null,
+        hasDirectRestriction: false,
+      });
+
+      storeRows.set(BASE_PAGE_ID, [
+        makeRowRecord(
+          ROW_1_UUID,
+          'a0',
+          {
+            prp_title: 'Stale Row Title',
+            prp_score: 21,
+            __pageId: BODY_PAGE_1_ID,
+          },
+          { updatedAt: new Date('2026-06-12T00:00:00.000Z') },
+        ),
+      ]);
+
+      // Single-page public share (includeSubPages: false) -> getRowPageContent has canOpenFullPage: false
+      accessService.resolveReadAccess.mockResolvedValueOnce({
+        page: makeBasePage(BASE_PAGE_ID),
+        canView: true,
+        canEdit: false,
+        hasRestriction: false,
+        isPublicAccess: true,
+        share: {
+          id: 'shr-single',
+          key: 'single-key',
+          pageId: BASE_PAGE_ID,
+          includeSubPages: false,
+        },
+      });
+      const singleShareContent = await (service as any).getRowPageContent(
+        { pageId: BASE_PAGE_ID, rowId: ROW_1_UUID, shareId: 'single-key' },
+        makeWorkspace(),
+        null,
+      );
+      expect(singleShareContent.page).toEqual(
+        expect.objectContaining({
+          id: BODY_PAGE_1_ID,
+          hasContent: true,
+          canOpenFullPage: false,
+        }),
+      );
+
+      // Normal unlinked subpage under a Base returns { found: false }
+      const unlinkedRes = await (service as any).findRowByBodyPage(
+        { bodyPageId: 'normalchild' },
+        makeWorkspace(),
+        makeUser(),
+      );
+      expect(unlinkedRes).toEqual({ found: false });
+
+      // Subtree public share (includeSubPages: true) -> findRowByBodyPage returns found: true, reconciles title in memory without DB writes, and omits email
+      accessService.resolveReadAccess.mockResolvedValueOnce({
+        page: makeBasePage(BASE_PAGE_ID),
+        canView: true,
+        canEdit: false,
+        hasRestriction: false,
+        isPublicAccess: true,
+        share: {
+          id: 'shr-tree',
+          key: 'tree-key',
+          pageId: BASE_PAGE_ID,
+          includeSubPages: true,
+        },
+      });
+      const foundRes = await (service as any).findRowByBodyPage(
+        { bodyPageId: 'rowbody001', shareId: 'tree-key' },
+        makeWorkspace(),
+        null,
+      );
+      expect(foundRes.found).toBe(true);
+      expect(foundRes.row.cells['prp_title']).toBe('Fresh Page Title');
+      expect(foundRes.row.computedCells['prp_formula']).toBe(42);
+      expect(foundRes.permissions).toEqual({
+        canView: true,
+        canEdit: false,
+        hasRestriction: false,
+      });
+      expect(foundRes.workspaceMembers[0].email).toBeUndefined();
+      expect(repo.patchRowCellsAtomically).not.toHaveBeenCalled();
+    });
+
+    it('synchronizes titles bidirectionally (updateCells <-> handlePageUpdated with undefined workspaceId) without infinite loops and cascades deleteRows to child pages', async () => {
+      storeBodyPages.set(BODY_PAGE_1_ID, {
+        id: BODY_PAGE_1_ID,
+        slugId: 'rowbody001',
+        title: 'Initial Title',
+        icon: null,
+        spaceId: '01950000-0000-7000-8000-000000000999',
+        spaceSlug: 'product',
+        workspaceId: WORKSPACE_ID,
+        parentPageId: BASE_PAGE_ID,
+        isBase: false,
+        content: null,
+        textContent: null,
+        lastUpdatedById: USER_ALICE_ID,
+        updatedAt: new Date(NOW_ISO),
+        deletedAt: null,
+      });
+      storeRows.set(BASE_PAGE_ID, [
+        makeRowRecord(ROW_1_UUID, 'a0', {
+          prp_title: 'Initial Title',
+          __pageId: BODY_PAGE_1_ID,
+        }),
+      ]);
+
+      // 1. Row primary Title update -> updates pages.title & emits PAGE_UPDATED
+      await service.updateCells(
+        {
+          pageId: BASE_PAGE_ID,
+          rowId: ROW_1_UUID,
+          cells: { prp_title: 'Renamed From Table' },
+        },
+        makeWorkspace(),
+        makeUser(),
+      );
+      expect(storeBodyPages.get(BODY_PAGE_1_ID)!.title).toBe(
+        'Renamed From Table',
+      );
+      expect(mockEventEmitter.emit).toHaveBeenCalledWith(
+        'page.updated',
+        expect.objectContaining({
+          pageIds: [BODY_PAGE_1_ID],
+          workspaceId: WORKSPACE_ID,
+        }),
+      );
+
+      // 2. Full-page title + body edit (workspaceId undefined, as in PageRepo.updatePages) -> updates base_rows.cells & broadcasts hasContent=true
+      const bodyPage = storeBodyPages.get(BODY_PAGE_1_ID)!;
+      bodyPage.title = 'Renamed From Editor';
+      bodyPage.textContent = 'Now has rich text!';
+      realtimePublisher.publishBaseEvent.mockClear();
+      repo.patchRowCellsAtomically.mockClear();
+
+      await (service as any).handlePageUpdated({
+        pageIds: [BODY_PAGE_1_ID],
+        workspaceId: undefined,
+      });
+
+      expect(repo.patchRowCellsAtomically).toHaveBeenCalledTimes(1);
+      expect(storeRows.get(BASE_PAGE_ID)![0].cells['prp_title']).toBe(
+        'Renamed From Editor',
+      );
+      expect(realtimePublisher.publishBaseEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'base:row:updated',
+          pageId: BASE_PAGE_ID,
+          payload: expect.objectContaining({
+            row: expect.objectContaining({
+              bodyPage: {
+                id: BODY_PAGE_1_ID,
+                slugId: 'rowbody001',
+                hasContent: true,
+              },
+            }),
+          }),
+        }),
+      );
+
+      // Calling handlePageUpdated again when title matches performs ZERO DB writes (no loop)
+      repo.patchRowCellsAtomically.mockClear();
+      await (service as any).handlePageUpdated({
+        pageIds: [BODY_PAGE_1_ID],
+        workspaceId: undefined,
+      });
+      expect(repo.patchRowCellsAtomically).not.toHaveBeenCalled();
+
+      // 3. Direct page soft-delete listener broadcasts bodyPage: null for alive row
+      realtimePublisher.publishBaseEvent.mockClear();
+      await (service as any).handlePageSoftDeleted({
+        pageIds: [BODY_PAGE_1_ID],
+        workspaceId: WORKSPACE_ID,
+      });
+      expect(realtimePublisher.publishBaseEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'base:row:updated',
+          pageId: BASE_PAGE_ID,
+          payload: expect.objectContaining({
+            row: expect.objectContaining({
+              id: ROW_1_UUID,
+              bodyPage: null,
+            }),
+          }),
+        }),
+      );
+
+      // 4. deleteRows cascades soft-delete to verified alive child pages via PageRepo.removePage
+      await service.deleteRows(
+        { pageId: BASE_PAGE_ID, rowIds: [ROW_1_UUID] },
+        makeWorkspace(),
+        makeUser(),
+      );
+      expect(mockPageRepo.removePage).toHaveBeenCalledWith(
+        BODY_PAGE_1_ID,
+        USER_ALICE_ID,
+        WORKSPACE_ID,
+      );
     });
   });
 });

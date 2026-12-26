@@ -172,6 +172,30 @@ Only the Integration Stage modifies existing core files:
    - `apps/client/src/pages/share/shared-page.tsx` & `apps/client/src/pages/public-space/public-space-page.tsx`: When `data.page.isBase === true`, renders read-only `<BaseView pageId={data.page.id} editable={false} publicContext={{ shareId: data.share.key }} />` (or `{ spaceSlug }`) with static page title instead of `<ReadonlyPageEditor />`.
    - `apps/client/src/open-mcp/open-doc-link-mapper.tsx`: Extends doc-link remapping so any anchor pointing to `https://docmost.com/docs/bases` or `https://docmost.com/docs/user-guide/bases` rewrites cleanly to `https://github.com/StardustSorcery/open-docmost/blob/main/docs/guides/guide-open-base.md`.
 
+### 1.4 Part 2 (Per-Row Linked Rich-Text Docmost Pages) Parallel TDD Ownership Boundaries
+
+Issue `#18` Part 2 (Plan A: Per-Row Linked Rich-Text Docmost Pages) partitions implementation into **two zero-overlap full-slice TDD boundaries** built against the frozen contracts in `apps/server/src/open-base/open-base.interfaces.ts` and `apps/client/src/open-base/types/open-base.types.ts`:
+
+1. **`row-backend` Owned Scope (`apps/server/src/open-base/**`, excluding frozen `open-base.interfaces.ts`)**:
+   - `apps/server/src/open-base/rows-export/open-base-rows-export.module.ts` (imports `PageModule` for `PageService` / `PageAccessService`; `DatabaseModule` and `EventEmitterModule` are `@Global()`)
+   - `apps/server/src/open-base/rows-export/controllers/open-base-rows.controller.ts` (+ `open-base-rows-export.controller.spec.ts`): adds `POST /api/bases/rows/ensure-page`, `POST /api/bases/rows/page-content`, and `POST /api/bases/rows/by-body-page`
+   - `apps/server/src/open-base/rows-export/dto/open-base-rows-export.dto.ts`: DTO validation for `EnsureBaseRowPageDto`, `GetBaseRowPageContentDto`, and `GetBaseRowByBodyPageDto`
+   - `apps/server/src/open-base/rows-export/repos/open-base-rows.repo.ts`: `FOR UPDATE` row lock (`findAliveRowByIdForUpdate`), batch alive body-page indicator lookup (`findAliveBodyPageIndicatorsByIds`), full body-page lookup (`findAliveBodyPageById`), reverse row lookup (`findAliveRowByBodyPageId`), primary title sync on `pages`, and child page restriction checks
+   - `apps/server/src/open-base/rows-export/services/open-base-rows.service.ts` (+ `open-base-rows.service.spec.ts` & optional `open-base-rows-page-sync.listener.ts`): `"__"` reserved key write rejection, `bodyPage` indicator enrichment across `queryRows`/`createRow`/`updateCells`/`moveRow`, `ensureRowPage`, `getRowPageContent`, `findRowByBodyPage`, bidirectional title sync (`updateCells` <-> `@OnEvent(EventName.PAGE_UPDATED)` + read-time reconciliation), and soft-delete cascade (`deleteRows` -> `PageRepo.removePage` + `@OnEvent(EventName.PAGE_SOFT_DELETED)`)
+   - `apps/server/src/open-base/schema-views/**`: guard `POST /api/bases/convert` (`OpenBaseSchemaService.convertPageToBase`) so a child page currently linked as a row's `cells["__pageId"]` cannot be converted into a Base (`BadRequestException`)
+   - `apps/server/src/open-base/formula-realtime/**` & `apps/server/src/open-base/open-base.integration.spec.ts`: unit & integration tests verifying `"__pageId"` preservation across column type coercion, property deletion, formula evaluation, and full row-page lifecycle
+2. **`row-frontend` Owned Scope (`apps/client/**`, excluding frozen `open-base.types.ts`)**:
+   - `apps/client/src/open-base/data/**` (`base-api.service.ts`, `base-query-keys.ts`, `base-queries.ts`, `use-open-base-data-controller.ts`, and `*.test.ts(x)`): API functions & TanStack Query hooks for `ensure-page`, `page-content`, and `by-body-page`, plus `ensureRowBodyPage` & `getRowBodyPageContent` on `IOpenBaseController`
+   - `apps/client/src/open-base/components/drawer/base-row-body-editor.tsx` (+ tests): clean-room collaborative TipTap + Hocuspocus & read-only body editor wrapped in a scoped Jotai `<Provider store={drawerStore}>`
+   - `apps/client/src/open-base/components/drawer/base-row-detail-drawer.tsx` (+ tests): **`フルページで開く` (`Open as full page`)** header button and **`本文` (`Row body`)** rich-text section below properties
+   - `apps/client/src/open-base/components/row-page/base-row-page-header.tsx` (+ `base-row-page-header.module.css` & tests): parent Base back-link + collapsible typed Row Properties editor panel for full-page row views
+   - `apps/client/src/open-base/components/table/base-table.tsx`, `apps/client/src/open-base/components/board/base-board-view.tsx`, `apps/client/src/open-base/components/base-view.tsx`, `apps/client/src/open-base/components/test-utils.tsx`, and `apps/client/src/open-base/index.ts` (exporting `BaseRowPageHeader` and row-body hooks; rendering subtle `IconFileText` `"ページ本文あり"` indicator when `row.bodyPage?.hasContent === true`)
+   - `apps/client/public/locales/en-US/translation.json` & `apps/client/public/locales/ja-JP/translation.json`
+   - `apps/client/src/pages/page/page.tsx`, `apps/client/src/pages/share/shared-page.tsx`, and `apps/client/src/pages/public-space/public-space-page.tsx`: mounting `<BaseRowPageHeader />` when `page.parentPageId` is non-null
+
+> [!IMPORTANT]
+> **Zero Server/Client File Overlap**: `row-backend` touches only `apps/server/src/open-base/**` and `row-frontend` touches only `apps/client/**`. Neither team modifies `open-base.interfaces.ts` or `open-base.types.ts`.
+
 ---
 
 ## 2. Database Schema & Seeding Contract
@@ -219,6 +243,52 @@ Open Base reuses the existing PostgreSQL tables and functions from `apps/server/
    - **2 Views**:
      1. `name: 'Board'`, `type: 'board'`, `config: { groupByPropertyId: statusProp.id, columnOrder: [p1.id, p2.id, p3.id] }`
      2. `name: 'Table'`, `type: 'table'`, `config: { columnOrder: [p1.id, p2.id, p3.id] }`
+
+### 2.2 Per-Row Linked Rich-Text Page Storage (`cells["__pageId"]`) & Metadata Hygiene
+
+1. **Zero-Migration Link Structure**:
+   - A row's optional rich-text Docmost page UUID is stored in `base_rows.cells["__pageId"]` (`BASE_ROW_PAGE_ID_CELL_KEY = '__pageId'`).
+   - The linked `pages` record MUST satisfy all four relational invariants:
+     - `pages.parent_page_id = basePage.id`
+     - `pages.space_id = basePage.spaceId`
+     - `pages.workspace_id = basePage.workspaceId`
+     - `pages.is_base = false`
+   - Rows created via `bases/create`, `bases/convert`, or `rows/create` do **not** eagerly insert `pages` rows; the child `pages` row is created lazily on first `POST /api/bases/rows/ensure-page` call.
+2. **Strict `"__"` Metadata Key Hygiene**:
+   - **Client Mutation Rejection**: Any key starting with `BASE_RESERVED_CELL_KEY_PREFIX` (`"__"`, tested via `isReservedBaseCellKey(key)`) submitted in `CreateBaseRowRequest.cells`, `UpdateBaseRowCellsRequest.cells`, or `MoveBaseRowRequest.groupPatch` MUST throw `BadRequestException('Reserved metadata cell key cannot be written directly')`.
+   - **Coercion & Property-Delete Preservation**:
+     - `OpenBaseCellCoercerService.coerceColumnCells` reads and emits patches exclusively for `previousProperty.id` (`prp...`), leaving `cells["__pageId"]` untouched.
+     - `OpenBaseSchemaViewsRepo.scrubPropertyFromRows` patches `jsonb_set_many(cells, { [propertyId]: null })`, leaving `cells["__pageId"]` untouched.
+   - **Iterator Isolation**: Formula evaluation (`OpenBaseFormulaService`), SQL and in-memory filtering/sorting, full-row search (`filterAndSearchRows`), and CSV export (`OpenBaseExportService`) iterate strictly over `IBaseProperty` definitions (`prp...`) and MUST ignore any key starting with `"__"`.
+   - **Cross-Page Integrity Guard**: Every server read, title update, or delete cascade following `row.cells["__pageId"]` MUST filter by `pages.workspace_id = workspace.id AND pages.parent_page_id = basePage.id AND pages.is_base = false`. Furthermore, `POST /api/bases/convert` MUST reject converting `page` into a Base (`BadRequestException('Cannot convert a base row body page into a base')`) if `page.parentPageId` is non-null and an alive `base_rows` record in `page.parentPageId` has `cells->>'__pageId' = page.id`.
+3. **Deterministic `hasContent` Predicate (`computeBodyPageHasContent`)**:
+   - A linked row body page has `hasContent = true` if and only if:
+     1. `btrim(coalesce(pages.text_content, '')) <> ''` (non-whitespace plain text exists), **OR**
+     2. `pages.content` (`jsonb`) contains meaningful non-empty ProseMirror block content (for example images, tables, attachments, callouts, dividers, code blocks, drawings, or multiple paragraphs) rather than `NULL` or a single empty paragraph/heading (`{ "type": "doc", "content": [{ "type": "paragraph" }] }`).
+   - In SQL (`findAliveBodyPageIndicatorsByIds`), this is computed directly inside PostgreSQL without transferring `pages.ydoc` or `pages.content` blobs over the wire:
+     ```sql
+     (
+       length(btrim(coalesce(p.text_content, ''))) > 0
+       OR (
+         jsonb_typeof(p.content->'content') = 'array'
+         AND (
+           jsonb_array_length(p.content->'content') > 1
+           OR (
+             jsonb_array_length(p.content->'content') = 1
+             AND (
+               coalesce(p.content->'content'->0->>'type', 'paragraph') <> 'paragraph'
+               OR (
+                 jsonb_typeof(p.content->'content'->0->'content') = 'array'
+                 AND jsonb_array_length(p.content->'content'->0->'content') > 0
+               )
+             )
+           )
+         )
+       )
+     ) AS has_content
+     ```
+4. **Sidebar Tree, Breadcrumbs & Subtree Inheritance**:
+   - Because linked row pages are standard child `pages` (`parent_page_id = basePage.id`, `is_base = false`), `PageService.getSidebarPages` (`PageRepo.withHasChildren`) automatically marks the parent Base node expandable in `SpaceTree`. Expanding the Base node lists its linked row pages (`<IconFileDescription />` or custom emoji) in fractional `position` order, `PageHeader` / `DocsBreadcrumbs` renders `Parent Base / Row Title`, trashing/restoring or moving the parent Base cascades across all row pages automatically, and public space / subtree share (`includeSubPages: true`) recursive CTEs include unrestricted row pages natively.
 
 ---
 
@@ -420,6 +490,65 @@ All endpoints use `@Post(...)` and `@HttpCode(HttpStatus.OK)` (`200`).
       - `Content-Disposition: attachment; filename="${encodeURIComponent(sanitizeFileName(page.title || 'untitled-base', { preserveSpaces: true }) + '.csv')}"`
     - Logs `AuditEvent.PAGE_EXPORTED` when exported by an authenticated user.
 
+### 5.4 Per-Row Rich-Text Body Endpoints, Sync & Delete Cascade (`rows-export/`)
+
+#### Row Enrichment (`IBaseRow.bodyPage`) Across Queries & Mutations
+- `hydrateRow` / `buildBaseRowResponse` in `OpenBaseRowsService` MUST enrich **every** returned and Socket.IO-broadcast `IBaseRow` (in `queryRows`, `createRow`, `updateCells`, `moveRow`, `ensureRowPage`, and `@OnEvent` broadcasts) with `bodyPage: IBaseRowBodyPageIndicator | null` (`{ id: string; slugId: string; hasContent: boolean } | null`).
+- Enrichment extracts candidate `cells["__pageId"]` strings matching UUID syntax (`isUuid`), batch-queries `pages` (`WHERE workspace_id = $workspaceId AND parent_page_id = $basePageId AND is_base = false AND deleted_at IS NULL AND id = ANY($ids::uuid[])`) computing `has_content` in SQL without fetching `ydoc`/`content`, and sets `bodyPage = null` when unlinked or when the child page is soft-deleted (or restricted from the caller). Ensuring `updateCells` and `moveRow` also attach `bodyPage` guarantees client React Query cache updates never clobber `row.bodyPage` to `undefined`.
+
+#### Endpoints
+17. **`POST /api/bases/rows/ensure-page`** (`EnsureBaseRowPageRequest -> IBaseRowEnsurePageResponse`):
+    - Guards: `@UseGuards(JwtAuthGuard)` and `@OAuthScope('write')`.
+    - Validates edit access on `basePage` via `OPEN_BASE_ACCESS_SERVICE.requireEditAccess(dto.pageId, workspace, user)` (rejects locked bases and read-only users).
+    - Loads alive `properties` (locating `primaryProp = properties.find((p) => p.isPrimary)`) and space `slug`.
+    - Executes inside a Kysely transaction (`executeTx`):
+      1. Acquires a row-level lock on `base_rows`: `SELECT * FROM base_rows WHERE page_id = $basePageId AND id = $rowId AND deleted_at IS NULL FOR UPDATE` (`NotFoundException('Row not found')` if absent).
+      2. Reads `existingPageId = lockedRow.cells['__pageId']`. If `isUuid(existingPageId)`, queries `pages` (`id = existingPageId`, `workspace_id = workspace.id`, `parent_page_id = basePage.id`, `is_base = false`, `deleted_at IS NULL`, selecting `id, slug_id, title, icon, space_id, content, text_content`).
+      3. If an alive child page exists, returns `{ page: summary, row, created: false }` without creating a duplicate page.
+      4. Otherwise (unlinked, or previous child page was trashed), determines initial title `initialTitle = primaryProp && typeof lockedRow.cells[primaryProp.id] === 'string' ? lockedRow.cells[primaryProp.id] : ''`, calls `pageService.create(user.id, workspace.id, { spaceId: basePage.spaceId, parentPageId: basePage.id, title: initialTitle }, trx, false)`, and atomically patches `base_rows.cells` inside `trx` via `jsonb_set_many(cells, '{"__pageId":"<newPage.id>"}')` (`last_updated_by_id = user.id`, `updated_at = now()`).
+    - Hydrates `row` (`computedCells` + `bodyPage: { id, slugId, hasContent }`). When `created === true`, broadcasts `base:row:updated` (`{ row, rowId: row.id, cellsPatch: { __pageId: createdPage.id } }`) to `base-${basePage.id}` and returns `{ page: summary, row, created: true }`.
+18. **`POST /api/bases/rows/page-content`** (`GetBaseRowPageContentRequest -> IBaseRowPageContentResponse`):
+    - Guards: `@UseGuards(OpenBaseRowsReadAuthGuard)` and `@OAuthScope('read')` (supports authenticated session/token, `shareId`, and `spaceSlug`).
+    - Performs **zero database writes**.
+    - Calls `OPEN_BASE_ACCESS_SERVICE.resolveReadAccess(dto.pageId, workspace, user, { shareId: dto.shareId, spaceSlug: dto.spaceSlug })`.
+    - Loads alive row `(access.page.id, dto.rowId)` (`NotFoundException('Row not found')` if absent). If `cells["__pageId"]` is unset or not a valid UUID, returns `{ page: null }`.
+    - Loads alive child page (`id = linkedPageId`, `workspace_id = workspace.id`, `parent_page_id = access.page.id`, `is_base = false`, `deleted_at IS NULL`) including `content`, `textContent`, and `spaceSlug`. If missing, or if child page has a `page_access` restriction denying the caller (or any restriction when `access.isPublicAccess === true`), returns `{ page: null }`.
+    - Computes `canOpenFullPage`: `false` only when `access.isPublicAccess && Boolean(access.share) && !access.share.includeSubPages`; otherwise `true`.
+    - Returns `{ page: { id, slugId, title, icon, spaceId, spaceSlug, hasContent, content, canOpenFullPage } }`.
+19. **`POST /api/bases/rows/by-body-page`** (`GetBaseRowByBodyPageRequest -> IBaseRowByBodyPageResponse`):
+    - Guards: `@UseGuards(OpenBaseRowsReadAuthGuard)` and `@OAuthScope('read')`.
+    - Resolves `bodyPage` by UUID `id` or 10-char `slugId` in `workspace.id` (`deleted_at IS NULL`).
+    - Returns `{ found: false }` (`200 OK`) whenever:
+      - `bodyPage` does not exist, `bodyPage.isBase === true`, or `bodyPage.parentPageId === null`;
+      - `parentPage` (`id = bodyPage.parentPageId`) does not exist, is soft-deleted, or `parentPage.isBase !== true`;
+      - Caller lacks read access to `parentPage` (`resolveReadAccess` throws `ForbiddenException` / `NotFoundException`) or lacks view access to `bodyPage`;
+      - No alive `base_rows` record in `parentPage.id` matches `cells->>'__pageId' = bodyPage.id` (e.g., an ordinary subpage created under a Base via the sidebar `+` action or a page whose row was deleted).
+    - When matched:
+      - Loads alive `properties` of `parentPage.id`; reconciles `row.cells[primaryProp.id]` with `bodyPage.title` if `bodyPage.updatedAt >= row.updatedAt` and normalized titles differ.
+      - Hydrates `row`, `relationTitles`, `basePage` (`IBasePageMetadata` including `spaceSlug`), `permissions` (`{ canView: true, canEdit: access.canEdit && canEditBodyPage, hasRestriction: access.hasRestriction }`), `workspaceMembers` (active space members for authenticated users; strictly referenced-only `{ id, name, avatarUrl }` with **no `email`** when `access.isPublicAccess === true`), and `candidatePages` (accessible space pages or public-scoped pages).
+      - Returns `{ found: true, basePage, row, properties, relationTitles, workspaceMembers, candidatePages, permissions }`.
+
+#### Bidirectional Title Synchronization & Live `hasContent` Broadcast
+1. **Row Primary Cell -> Linked `pages.title`**:
+   - In `OpenBaseRowsService.updateCells` (and `moveRow` when `groupPatch` is present), if the Base's primary property (`isPrimary === true`) is included in the normalized patches and the updated row has a valid UUID in `cells["__pageId"]`:
+     - Compute `nextPageTitle = typeof normalizedPatches[primaryProp.id] === 'string' ? normalizedPatches[primaryProp.id] : ''`.
+     - Update `pages` (`SET title = nextPageTitle, last_updated_by_id = user.id, updated_at = now() WHERE id = linkedPageId AND parent_page_id = basePage.id AND workspace_id = workspace.id AND is_base = false AND deleted_at IS NULL`) only if `pages.title !== nextPageTitle`, and emit `EventName.PAGE_UPDATED` (`{ pageIds: [linkedPageId], workspaceId: workspace.id }`).
+2. **Linked `pages.title` & Body Edits -> `base_rows.cells[primaryPropId]` + `base:row:updated`**:
+   - `rows-export/` registers an `@OnEvent(EventName.PAGE_UPDATED)` handler receiving `{ pageIds?: string[]; workspaceId?: string }` (note: `PageService.update` calls `pageRepo.updatePage` without `workspaceId`, so the handler MUST look up `pages` by `id`/`slugId` without requiring `payload.workspaceId` to be defined).
+   - For each updated alive page where `is_base = false` and `parent_page_id` points to an alive Base (`parent.is_base = true`, `parent.deleted_at IS NULL`), locate any alive `base_rows` row on `parent.id` with `cells->>'__pageId' = bodyPage.id`:
+     - Let `desiredCell: string | null = (bodyPage.title ?? '').length === 0 ? null : bodyPage.title!`.
+     - Let `currentCell: string | null = primaryProp && typeof row.cells[primaryProp.id] === 'string' && row.cells[primaryProp.id].length > 0 ? (row.cells[primaryProp.id] as string) : null`.
+     - If `primaryProp && desiredCell !== currentCell`, atomically patch `base_rows.cells` via `jsonb_set_many(cells, { [primaryProp.id]: desiredCell })` (`last_updated_by_id = bodyPage.lastUpdatedById ?? row.lastUpdatedById`). Because no DB write occurs when `desiredCell === currentCell`, there is zero cyclic loop with `updateCells`.
+     - Hydrate the row (re-evaluating `computedCells` and recomputing `bodyPage.hasContent`, which also captures Hocuspocus `PersistenceExtension.onStoreDocument` flushes!) and publish `base:row:updated` to `base-${parent.id}`.
+3. **Read-Time Reconciliation**:
+   - In `by-body-page` (and `queryRows` when `bodyPage.updatedAt > row.updatedAt` and normalized `bodyPage.title` differs from `row.cells[primaryProp.id]`), reconcile the primary cell value with `bodyPage.title` so out-of-band updates never leave stale titles.
+
+#### Row Delete Cascade & Direct Page Trash Handling
+- **Row Soft-Delete -> Child Page Soft-Delete**:
+  - In `OpenBaseRowsService.deleteRows`, collect all valid UUIDs from `aliveRowsToDelete.map((r) => r.cells['__pageId'])`, filter to alive child pages verified to belong to `(workspace_id = workspace.id, parent_page_id = page.id, is_base = false, deleted_at IS NULL)`, and soft-delete each via `PageRepo.removePage(bodyPageId, user.id, workspace.id)` (which recursively soft-deletes descendants, removes `shares`, and emits `EventName.PAGE_SOFT_DELETED`).
+- **Direct Child Page Trash -> Row Indicator Refresh**:
+  - An `@OnEvent(EventName.PAGE_SOFT_DELETED)` listener checks if any soft-deleted `pageIds` were linked by alive `base_rows` rows (`cells->>'__pageId' = ANY(pageIds)`) and broadcasts `base:row:updated` with `bodyPage: null` so open Base tabs immediately clear the `IconFileText` indicator.
+
 ---
 
 ## 6. Real-Time Collaboration Protocol (`formula-realtime/realtime/`)
@@ -451,6 +580,65 @@ All endpoints use `@Post(...)` and `@HttpCode(HttpStatus.OK)` (`200`).
    - Never use `dangerouslySetInnerHTML` for cell values, property names, option labels, or formula errors.
    - `url` cells validate protocol (`/^https?:\/\//i` or `/^mailto:/i`) before rendering clickable `<a target="_blank" rel="noopener noreferrer">`; unsafe schemes render strictly as inert plain text.
    - Read-only mode (`editable = false` for Space `READER` role, locked pages, `/share/...`, `/docs/...`): disables all cell editing, column creation/rename/delete, row creation/deletion, drag handles, and view persistence mutations while allowing local search/inspection and CSV export.
+
+### 7.4 Per-Row Rich-Text UX, Scoped Jotai Atom Isolation & Localization (`row-frontend`)
+
+#### 1. `BaseRowDetailDrawer` Rich-Text Body & Full-Page Action
+- **Header Actions**:
+  - Renders **`フルページで開く` (`t("Open as full page")`, `IconArrowsMaximize` / `IconExternalLink`)** in the drawer header:
+    - When `editable === true`: clicking uses the row's existing `bodyPage` (or awaits `controller.ensureRowBodyPage(row.id)` if not yet linked) and navigates via React Router to `buildPageUrl(spaceSlug, bodyPage.slugId, bodyPage.title)` (`/s/${spaceSlug}/p/${slug}`).
+    - When `editable === false`: shown only when `row.bodyPage` exists and `canOpenFullPage !== false`, navigating to `/share/${shareId}/p/${slug}` (public share with `includeSubPages: true`), `/docs/${spaceSlug}/p/${slug}` (public space), or `/s/${spaceSlug}/p/${slug}` (authenticated reader).
+- **Rich-Text **`本文` (`t("Row body")`)** Section Below Properties**:
+  - Separated from the vertical Properties form by a `<Divider />` and section label `t("Row body")`.
+  - When `editable === true`: opening the drawer for `row.id` calls `controller.ensureRowBodyPage(row.id)` (guarded against stale responses when switching rows) and mounts `<BaseRowBodyEditor editable={true} bodyPage={ensuredPage} ... />`.
+  - When `editable === false`: never calls `ensure-page` (zero DB writes). If `row.bodyPage` exists, fetches `controller.getRowBodyPageContent(row.id)` (`POST /api/bases/rows/page-content` with `publicContext`); renders `<BaseRowBodyEditor editable={false} bodyPage={loadedPage} publicContext={publicContext} />` when `loadedPage?.hasContent` is `true`, or muted placeholder `t("No page content")` (`"本文はありません"`) otherwise.
+
+#### 2. Scoped Jotai Store Isolation in `<BaseRowBodyEditor />` (Inline `/base` Safety)
+- **Why Direct `<PageEditor />` Mounting Is Prohibited in the Drawer**:
+  1. `apps/client/src/main.tsx` uses Jotai's global default store. `PageEditor` writes `pageEditorAtom`, `yjsSyncedAtom`, and `yjsConnectionStatusAtom` in that store (and resets `yjsSyncedAtom` to `false` on unmount without restoring `pageEditorAtom`), while `ReadonlyPageEditor` overwrites `readOnlyEditorAtom` (used by `DocsToc` / `DocsCopyPage`). Opening a row drawer from an **Inline `/base` embed** inside an active host `FullEditor` would hijack the host document's `FixedToolbar`, `TitleEditor` (`Enter` / `ArrowDown` focus transfer), `PageDetailsAside`, and `EmptyPageGetStarted`, leaving a destroyed `Editor` reference in `pageEditorAtom` after closing the drawer.
+  2. `PageEditor` reads `const { pageSlug } = useParams()` and writes `editor.getJSON()` into `queryClient.setQueryData(["pages", extractPageSlugId(pageSlug)], ...)`, which would overwrite the **host page's** cached content with the row's body JSON.
+- **Required Clean-Room `<BaseRowBodyEditor />` Design (`components/drawer/base-row-body-editor.tsx`)**:
+  1. **Outer-to-Scoped Jotai Bridge**:
+     - Reads `outerCurrentUser = useAtomValue(currentUserAtom)` from the outer Jotai store, creates a per-instance isolated store `const drawerStore = useMemo(() => createStore(), [])`, and syncs `drawerStore.set(currentUserAtom, outerCurrentUser)` and `drawerStore.set(currentPageEditModeAtom, PageEditMode.Edit)` before rendering `<Provider store={drawerStore}>...</Provider>`.
+     - Inside `<Provider store={drawerStore}>`, all editor atoms (`pageEditorAtom`, `titleEditorAtom`, `readOnlyEditorAtom`, `yjsSyncedAtom`, `yjsConnectionStatusAtom`, `showLinkMenuAtom`, `lightboxRequestAtom`) are 100% isolated from the host page's default Jotai store.
+  2. **Collaborative Mode (`editable === true`)**:
+     - Uses `useCollabToken()` and ref-counted `acquireCollabSocket()` / `getCollabSocket()` / `releaseCollabSocket()` from `@/features/editor/collab-socket` (so closing the drawer decrements `editorCount` without disconnecting an active host `FullEditor`).
+     - Mounts `<TransclusionLookupProvider>` -> `<HocuspocusProviderWebsocketComponent websocketProvider={socket}>` -> `<HocuspocusRoom name={`page.${bodyPage.id}`} token={collabToken} flushDelay={500}>` with `IndexeddbPersistence`, `useEditor` (`mainExtensions` + `collabExtensions(provider, currentUser.user)`), `handlePaste` / `handleFileDrop` bound strictly to `bodyPage.id`, and open-source TipTap menus (`EditorBubbleMenu`, `EditorLinkMenu`, `TableMenu`, `TableHandlesLayer`, `ImageMenu`, `VideoMenu`, `PdfMenu`, `CalloutMenu`, `ColumnsMenu`, `ExcalidrawMenu`, `DrawioMenu`, `LightboxView`) — with **zero** imports from proprietary directories and **zero** writes to `["pages", useParams().pageSlug]`.
+     - Updates the Base rows React Query cache `row.bodyPage.hasContent` optimistically when editor content transitions between empty and non-empty (`!editor.isEmpty`).
+  3. **Read-Only Mode (`editable === false`)**:
+     - Inside `<Provider store={drawerStore}>` + `<TransclusionLookupProvider shareId={publicContext?.shareId} spaceSlug={publicContext?.spaceSlug}>`, mounts a body-only read-only TipTap `EditorProvider` (`editable={false}`, `content={bodyPage.content}`, `LightboxView` support) without duplicating the `<h1>` title header already rendered at the top of `BaseRowDetailDrawer`.
+
+#### 3. Full-Page Row View (`<BaseRowPageHeader />` in `page.tsx`, `shared-page.tsx`, `public-space-page.tsx`)
+- When `page.isBase` is `false` and `Boolean(page.parentPageId)` is `true`:
+  - `apps/client/src/pages/page/page.tsx` renders `<BaseRowPageHeader bodyPageId={page.id} editable={hasBases && canEdit} variant="app" />` above `<MemoizedFullEditor />`.
+  - `apps/client/src/pages/share/shared-page.tsx` renders `<BaseRowPageHeader bodyPageId={data.page.id} editable={false} publicContext={{ shareId: data.share.key }} variant="public" />` above `<ReadonlyPageEditor />`.
+  - `apps/client/src/pages/public-space/public-space-page.tsx` renders `<BaseRowPageHeader bodyPageId={data.page.id} editable={false} publicContext={spaceSlug ? { spaceSlug } : undefined} variant="public" />` above `<ReadonlyPageEditor />`.
+- `<BaseRowPageHeader />` calls `useBaseRowByBodyPageQuery({ bodyPageId, ...publicContext })`:
+  - While loading or when `data?.found !== true`, returns `null` so normal subpages experience zero layout shift.
+  - When `data?.found === true`:
+    - Renders a top bar with:
+      1. Parent Base back-link (`IconTable` / `basePage.icon` + `t("Back to {{baseTitle}}", { baseTitle })`) navigating to `/s/${basePage.spaceSlug}/p/${slug}` (or `/share/${shareId}/p/${slug}` / `/docs/${spaceSlug}/p/${slug}`).
+      2. Collapsible toggle button (`t("Properties")` / `t("Hide properties")` / `t("Show properties")` with property count badge), expanded by default.
+    - Renders all non-primary properties of the row using `<BaseCellRenderer inDrawer wrapCells editable={effectiveEditable} ... />`, dispatching mutations through `useUpdateBaseRowCellsMutation` (and inline option creation through `useUpdateBasePropertyMutation`) and subscribing to `useBaseRealtimeSync` on `basePage.id` when authenticated so concurrent cell updates reflect live.
+    - **Layout & `FixedToolbar` Clearance (`variant="app"`)**: Matches `FullEditor`'s `<Container fluid={fullPageWidth} size={!fullPageWidth && 900}>` width, clears the fixed `PageHeader` (`calc(var(--page-header-height, 45px) + 16px)`) plus an extra `45px` when `user?.settings?.preferences?.editorToolbar && editable && currentPageEditMode === PageEditMode.Edit` is active, and suppresses the empty-page `"Get started with: Base / Kanban"` conversion chips while keeping the document body (`FullEditor`) seamlessly positioned underneath.
+
+#### 4. Table & Kanban Row Body Content Indicator
+- In `BaseTable` (primary column cell) and `BaseBoardView` (card header), whenever `row.bodyPage?.hasContent === true`, render a subtle muted `IconFileText` (`size={14}`, `aria-label={t("Has page content")}`) with `<Tooltip label={t("Has page content")}>` (`"ページ本文あり"` in `ja-JP`) beside the row title.
+
+#### 5. Required `en-US` & `ja-JP` Localization Keys
+All new user-facing strings MUST be added to both `apps/client/public/locales/en-US/translation.json` and `apps/client/public/locales/ja-JP/translation.json` (in addition to existing keys `"Properties"` / `"プロパティ"`, `"Hide properties"` / `"プロパティを非表示"`, and `"Page content"` / `"ページ内容"`):
+
+| i18n Key | `en-US` | `ja-JP` |
+|---|---|---|
+| `"Open as full page"` | `"Open as full page"` | `"フルページで開く"` |
+| `"Row body"` | `"Page content"` | `"本文"` |
+| `"Has page content"` | `"Has page content"` | `"ページ本文あり"` |
+| `"No page content"` | `"No page content"` | `"本文はありません"` |
+| `"Preparing page content..."` | `"Preparing page content..."` | `"ページ本文を準備中..."` |
+| `"Failed to load page content"` | `"Failed to load page content"` | `"ページ本文を読み込めませんでした"` |
+| `"Back to {{baseTitle}}"` | `"Back to {{baseTitle}}"` | `"{{baseTitle}} に戻る"` |
+| `"Show properties"` | `"Show properties"` | `"プロパティを表示"` |
+| `"Row properties"` | `"Row properties"` | `"行のプロパティ"` |
 
 ---
 
