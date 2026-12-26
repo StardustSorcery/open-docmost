@@ -4,6 +4,7 @@ import {
   useQuery,
   useQueryClient,
   UseQueryResult,
+  type QueryClient,
 } from "@tanstack/react-query";
 import {
   changeMemberRole,
@@ -29,7 +30,8 @@ import {
   IVersion,
   IWorkspace,
 } from "@/features/workspace/types/workspace.types.ts";
-import { IUser } from "@/features/user/types/user.types.ts";
+import { ICurrentUser, IUser } from "@/features/user/types/user.types.ts";
+import { ILicenseInfo } from "@/ee/licence/types/license.types.ts";
 import { useTranslation } from "react-i18next";
 
 export function useWorkspaceQuery(): UseQueryResult<IWorkspace, Error> {
@@ -59,6 +61,59 @@ export function useWorkspaceMembersQuery(
   });
 }
 
+const MEMBER_QUERY_KEYS = [
+  "workspaceMembers",
+  "groupMembers",
+  "groups",
+  "group",
+  "spaceMembers",
+  "page-permissions",
+  "search-suggestion",
+  "user-profile",
+];
+
+export function refreshWorkspaceMembers(queryClient: QueryClient) {
+  const related = ({ queryKey }: { queryKey: readonly unknown[] }) =>
+    MEMBER_QUERY_KEYS.includes(queryKey[0] as string) ||
+    (queryKey[0] === "bases" &&
+      queryKey[1] === "persons" &&
+      queryKey[2] === "search");
+
+  // refetchOnMount is disabled, so inactive cached results must be removed.
+  queryClient.removeQueries({ predicate: related, type: "inactive" });
+  return queryClient.invalidateQueries({ predicate: related });
+}
+
+function updateMemberCount(queryClient: QueryClient, change: number) {
+  const current = queryClient.setQueryData<ICurrentUser>(
+    ["currentUser"],
+    (user) =>
+      user?.workspace
+        ? {
+            ...user,
+            workspace: {
+              ...user.workspace,
+              memberCount: Number(user.workspace.memberCount ?? 0) + change,
+            },
+          }
+        : user,
+  );
+
+  const license = queryClient.getQueryData<ILicenseInfo>(["license"]);
+  const memberCount = current?.workspace?.memberCount;
+  if (
+    license?.seatLimitExceeded &&
+    memberCount !== undefined &&
+    memberCount <= license.seatCount
+  ) {
+    queryClient.setQueryData<ILicenseInfo>(["license"], {
+      ...license,
+      seatLimitExceeded: false,
+    });
+    queryClient.invalidateQueries({ queryKey: ["entitlements"] });
+  }
+}
+
 export function useDeleteWorkspaceMemberMutation() {
   const queryClient = useQueryClient();
 
@@ -67,14 +122,14 @@ export function useDeleteWorkspaceMemberMutation() {
     Error,
     {
       userId: string;
+      isDeactivated?: boolean;
     }
   >({
-    mutationFn: (data) => deleteWorkspaceMember(data),
-    onSuccess: (data, variables) => {
+    mutationFn: ({ userId }) => deleteWorkspaceMember({ userId }),
+    onSuccess: (_data, { isDeactivated }) => {
       notifications.show({ message: "Member deleted successfully" });
-      queryClient.invalidateQueries({
-        queryKey: ["workspaceMembers"],
-      });
+      if (!isDeactivated) updateMemberCount(queryClient, -1);
+      return refreshWorkspaceMembers(queryClient);
     },
     onError: (error) => {
       const errorMessage = error["response"]?.data?.message;
@@ -85,6 +140,7 @@ export function useDeleteWorkspaceMemberMutation() {
 
 export function useDeactivateWorkspaceMemberMutation() {
   const queryClient = useQueryClient();
+  const { t } = useTranslation();
 
   return useMutation<
     void,
@@ -95,9 +151,9 @@ export function useDeactivateWorkspaceMemberMutation() {
   >({
     mutationFn: (data) => deactivateWorkspaceMember(data),
     onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: ["workspaceMembers"],
-      });
+      notifications.show({ message: t("Member deactivated successfully") });
+      updateMemberCount(queryClient, -1);
+      return refreshWorkspaceMembers(queryClient);
     },
     onError: (error) => {
       const errorMessage = error["response"]?.data?.message;
@@ -108,6 +164,7 @@ export function useDeactivateWorkspaceMemberMutation() {
 
 export function useActivateWorkspaceMemberMutation() {
   const queryClient = useQueryClient();
+  const { t } = useTranslation();
 
   return useMutation<
     void,
@@ -118,9 +175,9 @@ export function useActivateWorkspaceMemberMutation() {
   >({
     mutationFn: (data) => activateWorkspaceMember(data),
     onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: ["workspaceMembers"],
-      });
+      notifications.show({ message: t("Member activated successfully") });
+      updateMemberCount(queryClient, 1);
+      return refreshWorkspaceMembers(queryClient);
     },
     onError: (error) => {
       const errorMessage = error["response"]?.data?.message;
@@ -139,6 +196,7 @@ export function useChangeMemberRoleMutation() {
       queryClient.refetchQueries({
         queryKey: ["workspaceMembers"],
       });
+      queryClient.invalidateQueries({ queryKey: ["user-profile"] });
     },
     onError: (error) => {
       const errorMessage = error["response"]?.data?.message;
@@ -177,6 +235,8 @@ export function useCreateInvitationMutation() {
 }
 
 export function useResendInvitationMutation() {
+  const queryClient = useQueryClient();
+
   return useMutation<
     void,
     Error,
@@ -187,6 +247,9 @@ export function useResendInvitationMutation() {
     mutationFn: (data) => resendInvitation(data),
     onSuccess: (data, variables) => {
       notifications.show({ message: "Invitation resent" });
+      queryClient.invalidateQueries({
+        queryKey: ["invitations"],
+      });
     },
     onError: (error) => {
       const errorMessage = error["response"]?.data?.message;

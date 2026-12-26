@@ -10,6 +10,7 @@ import {
   Divider,
   ScrollArea,
   Loader,
+  Select,
 } from "@mantine/core";
 import {
   IconTrash,
@@ -30,6 +31,7 @@ import {
   useUpdatePropertyMutation,
   useDeletePropertyMutation,
 } from "@/ee/base/queries/base-property-query";
+import { cellValuesEqual } from "@/ee/base/components/cells/cell-value-equal";
 import { PropertyTypePicker } from "./property-type-picker";
 import { PropertyOptions } from "./property-options";
 import {
@@ -39,10 +41,16 @@ import {
 } from "./conversion-warning";
 import { useTranslation } from "react-i18next";
 import {
+  isPropertyConverting,
   isSystemPropertyType,
   propertyTypes,
   defaultTypeOptionsFor,
 } from "@/ee/base/property-types/property-type.registry";
+import {
+  DATE_FORMATS,
+  DATE_FORMAT_LABELS,
+  type DateFormat,
+} from "@/ee/base/utils/date-format";
 import cellClasses from "@/ee/base/styles/cells.module.css";
 import classes from "@/ee/base/styles/property.module.css";
 
@@ -63,7 +71,8 @@ type MenuPanel =
   | "changeType"
   | "confirmTypeChange"
   | "confirmDelete"
-  | "confirmDiscard";
+  | "confirmDiscard"
+  | "confirmDefault";
 
 const CHOICE_TYPES = new Set<BasePropertyType>([
   "select",
@@ -90,6 +99,21 @@ function typeOptionsForConversion(
   return carried;
 }
 
+// The server fills rows without a value with a new default; checkboxes are left alone.
+function setsNewDefault(
+  property: IBaseProperty,
+  typeOptions: Record<string, unknown>,
+): boolean {
+  if (property.type === "checkbox") return false;
+  const next = typeOptions.defaultValue;
+  if (next == null || next === "" || (Array.isArray(next) && next.length === 0)) {
+    return false;
+  }
+  const current = (property.typeOptions as { defaultValue?: unknown } | undefined)
+    ?.defaultValue;
+  return !cellValuesEqual(next, current);
+}
+
 export function PropertyMenuContent({
   property,
   opened,
@@ -107,8 +131,11 @@ export function PropertyMenuContent({
   // Portal target for nested Select dropdowns to avoid triggering closeOnClickOutside.
   const [optionsAnchor, setOptionsAnchor] = useState<HTMLDivElement | null>(null);
   const [pendingTargetType, setPendingTargetType] = useState<BasePropertyType | null>(null);
+  const [targetDateFormat, setTargetDateFormat] = useState<DateFormat | null>(null);
   const pendingActionRef = useRef<"back" | "close" | null>(null);
   const sourcePanelRef = useRef<"rename" | "options" | null>(null);
+  const pendingDefaultRef = useRef<Record<string, unknown> | null>(null);
+  const confirmDefaultCancelRef = useRef<HTMLButtonElement>(null);
   const [closeRequest] = useAtom(propertyMenuCloseRequestAtomFamily(pageId)) as unknown as [number];
   const closeRequestRef = useRef(closeRequest);
 
@@ -123,12 +150,17 @@ export function PropertyMenuContent({
       setRenameValue(property.name);
       setOptionsDirty(false);
       setPendingTargetType(null);
+      setTargetDateFormat(null);
+      pendingDefaultRef.current = null;
     }
   }, [opened, property.name, initialPanel]);
 
   useEffect(() => {
     if (panel === "rename") {
       setTimeout(() => renameInputRef.current?.select(), 0);
+    }
+    if (panel === "confirmDefault") {
+      confirmDefaultCancelRef.current?.focus();
     }
   }, [panel]);
 
@@ -139,7 +171,7 @@ export function PropertyMenuContent({
   useEffect(() => {
     const dirty =
       (panel === "rename" && renameDirty) ||
-      (panel === "options" && optionsDirty);
+      ((panel === "options" || panel === "confirmDefault") && optionsDirty);
     onDirtyChange?.(dirty);
   }, [panel, renameDirty, optionsDirty, onDirtyChange]);
 
@@ -164,7 +196,8 @@ export function PropertyMenuContent({
       sourcePanelRef.current = "rename";
       pendingActionRef.current = "close";
       setPanel("confirmDiscard");
-    } else if (panel === "options" && optionsDirty) {
+    } else if ((panel === "options" || panel === "confirmDefault") && optionsDirty) {
+      pendingDefaultRef.current = null;
       sourcePanelRef.current = "options";
       pendingActionRef.current = "close";
       setPanel("confirmDiscard");
@@ -188,7 +221,7 @@ export function PropertyMenuContent({
     [handleRenameAndClose, requestClose],
   );
 
-  const handleOptionsUpdate = useCallback(
+  const saveOptions = useCallback(
     (typeOptions: Record<string, unknown>) => {
       updatePropertyMutation.mutate({
         propertyId: property.id,
@@ -200,6 +233,36 @@ export function PropertyMenuContent({
     [property, updatePropertyMutation],
   );
 
+  const handleOptionsUpdate = useCallback(
+    (typeOptions: Record<string, unknown>) => {
+      if (setsNewDefault(property, typeOptions)) {
+        pendingDefaultRef.current = typeOptions;
+        setPanel("confirmDefault");
+        return;
+      }
+      saveOptions(typeOptions);
+    },
+    [property, saveOptions],
+  );
+
+  // The editors close the menu right after saving; hold it open while the default is confirmed.
+  const handleOptionsClose = useCallback(() => {
+    if (pendingDefaultRef.current) return;
+    onClose();
+  }, [onClose]);
+
+  const handleConfirmDefault = useCallback(() => {
+    const typeOptions = pendingDefaultRef.current;
+    pendingDefaultRef.current = null;
+    if (typeOptions) saveOptions(typeOptions);
+    onClose();
+  }, [saveOptions, onClose]);
+
+  const handleCancelDefault = useCallback(() => {
+    pendingDefaultRef.current = null;
+    setPanel("options");
+  }, []);
+
   const handleTypeSelect = useCallback(
     (type: BasePropertyType) => {
       if (type === property.type) {
@@ -207,6 +270,7 @@ export function PropertyMenuContent({
         return;
       }
       setPendingTargetType(type);
+      setTargetDateFormat(null);
       setPanel("confirmTypeChange");
     },
     [property.type, onClose],
@@ -214,14 +278,18 @@ export function PropertyMenuContent({
 
   const handleApplyTypeChange = useCallback(() => {
     if (!pendingTargetType) return;
+    const typeOptions = typeOptionsForConversion(property, pendingTargetType);
     updatePropertyMutation.mutate({
       propertyId: property.id,
       pageId: property.pageId,
       type: pendingTargetType,
-      typeOptions: typeOptionsForConversion(property, pendingTargetType),
+      typeOptions:
+        pendingTargetType === "date" && targetDateFormat
+          ? { ...typeOptions, dateFormat: targetDateFormat }
+          : typeOptions,
     });
     onClose();
-  }, [pendingTargetType, property, updatePropertyMutation, onClose]);
+  }, [pendingTargetType, targetDateFormat, property, updatePropertyMutation, onClose]);
 
   const handleDelete = useCallback(() => {
     deletePropertyMutation.mutate({
@@ -350,6 +418,22 @@ export function PropertyMenuContent({
           <Text size="xs" c="dimmed">
             {t(conversionWarning(property.type, pendingTargetType))}
           </Text>
+          {pendingTargetType === "date" && (
+            <Select
+              size="xs"
+              label={t("Date format")}
+              description={t("Also used to read dates like 03/04/2026")}
+              placeholder={t(DATE_FORMAT_LABELS.medium)}
+              clearable
+              comboboxProps={{ withinPortal: false }}
+              data={DATE_FORMATS.map((format) => ({
+                value: format,
+                label: t(DATE_FORMAT_LABELS[format]),
+              }))}
+              value={targetDateFormat}
+              onChange={(value) => setTargetDateFormat(value as DateFormat | null)}
+            />
+          )}
           <Group gap="xs" justify="flex-end">
             <Button
               variant="default"
@@ -372,12 +456,14 @@ export function PropertyMenuContent({
           </Group>
         </Stack>
       )}
-      {(panel === "options" || panel === "confirmDiscard") && (
+      {(panel === "options" ||
+        panel === "confirmDiscard" ||
+        panel === "confirmDefault") && (
         <Stack
           ref={setOptionsAnchor}
           gap="xs"
           p="sm"
-          style={panel === "confirmDiscard" ? { display: "none" } : undefined}
+          style={panel !== "options" ? { display: "none" } : undefined}
         >
           <Group gap="xs">
             <ActionIcon
@@ -399,7 +485,7 @@ export function PropertyMenuContent({
             <PropertyOptions
               property={property}
               onUpdate={handleOptionsUpdate}
-              onClose={onClose}
+              onClose={handleOptionsClose}
               onDirtyChange={handleOptionsDirtyChange}
               dropdownPortalTarget={optionsAnchor}
             />
@@ -459,6 +545,31 @@ export function PropertyMenuContent({
           </Group>
         </Stack>
       )}
+      {panel === "confirmDefault" && (
+        <Stack gap="xs" p="sm">
+          <Text size="sm" fw={600}>
+            {t("Change default value?")}
+          </Text>
+          <Text size="xs" c="dimmed">
+            {t(
+              "Rows without a value will get the new default. Rows that already have one won't change.",
+            )}
+          </Text>
+          <Group gap="xs" justify="flex-end">
+            <Button
+              ref={confirmDefaultCancelRef}
+              variant="default"
+              size="xs"
+              onClick={handleCancelDefault}
+            >
+              {t("Cancel")}
+            </Button>
+            <Button size="xs" onClick={handleConfirmDefault}>
+              {t("Change default")}
+            </Button>
+          </Group>
+        </Stack>
+      )}
     </>
   );
 }
@@ -511,7 +622,7 @@ function MainPanel({
   const { t } = useTranslation();
 
   const isSystem = isSystemPropertyType(property.type);
-  const isPending = property.pendingType != null;
+  const isPending = isPropertyConverting(property);
 
   const hasOptions =
     !isSystem &&
@@ -525,7 +636,8 @@ function MainPanel({
       property.type === "longText" ||
       property.type === "checkbox" ||
       property.type === "url" ||
-      property.type === "email");
+      property.type === "email" ||
+      property.type === "relation");
 
   const typeDef = propertyTypes.find((pt) => pt.type === property.type);
   const TypeIcon = typeDef?.icon;
@@ -552,7 +664,7 @@ function MainPanel({
           </Text>
         </Group>
       )}
-      {!isSystem && !isPending && !property.isPrimary && (
+      {!isSystem && !isPending && !property.isPrimary && property.type !== "relation" && (
         <UnstyledButton
           className={cellClasses.menuItem}
           onClick={onChangeType}

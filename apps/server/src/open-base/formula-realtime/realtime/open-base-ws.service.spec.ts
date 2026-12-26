@@ -501,5 +501,47 @@ describe('OpenBaseWsService & OpenBaseFormulaRealtimeModule', () => {
         }),
       ).not.toThrow();
     });
+
+    it('evicts unauthorized subscribers across all bases in a space via removeSpaceSubscribersWithoutAccess', async () => {
+      const sockAllowed = createMockSocket('sock-keep', 'user-keep');
+      const sockRevoked = createMockSocket('sock-evict', 'user-evict');
+      socketsInServer.set(sockAllowed.id, sockAllowed);
+      socketsInServer.set(sockRevoked.id, sockRevoked);
+
+      mockAccessService.resolveReadAccess.mockResolvedValue({
+        page: {
+          id: 'page-space-base',
+          spaceId: 'space-evict',
+          workspaceId: 'ws-1',
+          isBase: true,
+        } as any,
+        canView: true,
+        canEdit: true,
+        hasRestriction: false,
+        isPublicAccess: false,
+      });
+
+      await wsService.handleInbound(sockAllowed as any, {
+        event: 'base:subscribe',
+        pageId: 'page-space-base',
+      });
+      await wsService.handleInbound(sockRevoked as any, {
+        event: 'base:subscribe',
+        pageId: 'page-space-base',
+      });
+
+      mockPagePermissionRepo.getUserIdsWithPageAccess.mockResolvedValueOnce([
+        'user-keep',
+      ]);
+
+      await wsService.removeSpaceSubscribersWithoutAccess('space-evict');
+      await wsService.removeSpaceSubscribersWithoutAccess('');
+
+      expect(
+        mockPagePermissionRepo.getUserIdsWithPageAccess,
+      ).toHaveBeenCalledWith('page-space-base', ['user-keep', 'user-evict']);
+      expect(sockRevoked.leave).toHaveBeenCalledWith('base-page-space-base');
+      expect(sockAllowed.leave).not.toHaveBeenCalled();
+    });
   });
 });

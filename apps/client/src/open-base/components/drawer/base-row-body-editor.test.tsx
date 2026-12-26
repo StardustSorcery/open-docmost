@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   currentPageEditModeAtom,
   pageEditorAtom,
+  pageEditorBindingAtom,
   readOnlyEditorAtom,
   titleEditorAtom,
   yjsConnectionStatusAtom,
@@ -35,7 +36,13 @@ const collabMocks = vi.hoisted(() => ({
   emitSyncedEvent: true,
   providerIsSynced: false,
   localAlreadySynced: false,
-  getCollabSocket: vi.fn(() => ({ status: "connected" })),
+  bindRoom: vi.fn(() => vi.fn()),
+  resume: vi.fn(),
+  getCollabSocket: vi.fn(() => ({
+    status: "connected",
+    bindRoom: collabMocks.bindRoom,
+    resume: collabMocks.resume,
+  })),
   lastRoomName: null as string | null,
   latestOnUpdate: null as ((args: { editor: any }) => void) | null,
 }));
@@ -67,18 +74,6 @@ vi.mock("@/features/editor/collab-socket", () => ({
   getCollabSocket: collabMocks.getCollabSocket,
 }));
 
-vi.mock("y-indexeddb", () => ({
-  IndexeddbPersistence: class MockIndexedDb {
-    synced = collabMocks.localAlreadySynced;
-    on(event: string, cb: () => void) {
-      if (event === "synced" && !collabMocks.localAlreadySynced) {
-        cb();
-      }
-    }
-    destroy() {}
-  },
-}));
-
 vi.mock("@hocuspocus/provider-react", () => ({
   HocuspocusProviderWebsocketComponent: ({
     children,
@@ -95,18 +90,22 @@ vi.mock("@hocuspocus/provider-react", () => ({
     collabMocks.lastRoomName = name;
     return <div data-testid="hocuspocus-room">{children}</div>;
   },
-  useHocuspocusProvider: () => ({
-    isSynced: collabMocks.providerIsSynced,
-    configuration: {
-      name: collabMocks.lastRoomName ?? "page.body-1",
-      websocketProvider: {
-        status: collabMocks.socketStatus,
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      },
-    },
-    document: {},
-  }),
+  useHocuspocusProvider: () =>
+    React.useMemo(
+      () => ({
+        isSynced: collabMocks.providerIsSynced,
+        configuration: {
+          name: collabMocks.lastRoomName ?? "page.body-1",
+          websocketProvider: {
+            status: collabMocks.socketStatus,
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          },
+        },
+        document: {},
+      }),
+      [],
+    ),
   useHocuspocusEvent: (event: string, cb: (payload: any) => void) => {
     React.useEffect(() => {
       if (event === "synced" && collabMocks.emitSyncedEvent) {
@@ -124,11 +123,6 @@ vi.mock("@/features/editor/extensions/extensions", () => ({
   collabExtensions: () => [],
 }));
 
-const writablePageEditorAtom = pageEditorAtom as unknown as WritableAtom<
-  unknown,
-  [unknown],
-  void
->;
 const writableTitleEditorAtom = titleEditorAtom as unknown as WritableAtom<
   unknown,
   [unknown],
@@ -140,7 +134,7 @@ const writableReadOnlyEditorAtom =
 // Simulate TipTap writing into Jotai atoms inside whatever <Provider> wraps it!
 vi.mock("@tiptap/react", () => ({
   useEditor: (config: any) => {
-    const setPageEditor = useSetAtom(writablePageEditorAtom);
+    const setPageEditorBinding = useSetAtom(pageEditorBindingAtom);
     const setYjsSynced = useSetAtom(yjsSyncedAtom);
     const fakeDrawerEditor = React.useMemo(
       () => ({
@@ -164,7 +158,11 @@ vi.mock("@tiptap/react", () => ({
     );
 
     React.useEffect(() => {
-      setPageEditor(fakeDrawerEditor as any);
+      setPageEditorBinding({
+        pageId: "drawer-body-page",
+        editor: fakeDrawerEditor as any,
+        editable: Boolean(config?.editable),
+      });
       setYjsSynced(true);
       config?.onCreate?.({ editor: fakeDrawerEditor });
       collabMocks.latestOnUpdate = config?.onUpdate ?? null;
@@ -306,7 +304,11 @@ describe("BaseRowBodyEditor", () => {
     const hostTitleEditor = { id: "host-title-editor" } as any;
     const hostReadOnlyEditor = { id: "host-readonly-editor" } as any;
 
-    outerStore.set(writablePageEditorAtom, hostPageEditor);
+    outerStore.set(pageEditorBindingAtom, {
+      pageId: "host-page-uuid",
+      editor: hostPageEditor,
+      editable: true,
+    });
     outerStore.set(writableTitleEditorAtom, hostTitleEditor);
     outerStore.set(writableReadOnlyEditorAtom, hostReadOnlyEditor);
     outerStore.set(yjsSyncedAtom, true);

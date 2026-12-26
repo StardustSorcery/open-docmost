@@ -204,6 +204,27 @@ export class OpenMcpAuthService {
         const validated = await validator.validateApiKey(
           decoded as JwtApiKeyPayload,
         );
+        const resolvedScopes: McpScope[] = validated.apiKey
+          ? (validated.apiKey.scopes ?? []).filter(
+              (scope): scope is McpScope =>
+                scope === 'read' || scope === 'write',
+            )
+          : ['read', 'write'];
+
+        if (resolvedScopes.length === 0) {
+          return {
+            ok: false,
+            status: 403,
+            headers: {
+              'WWW-Authenticate': `Bearer error="insufficient_scope", scope="read", resource_metadata="${resourceMetadataUrl}"`,
+            },
+            body: {
+              error: 'insufficient_scope',
+              error_description: 'At least read scope is required',
+            },
+          };
+        }
+
         this.auditService?.setActorId(validated.user.id);
         this.auditService?.setActorType('api_key');
 
@@ -213,7 +234,7 @@ export class OpenMcpAuthService {
             user: validated.user,
             workspace,
             authType: JwtType.API_KEY,
-            scopes: ['read', 'write'],
+            scopes: resolvedScopes,
             token,
             expiresAt,
             apiKeyId: validated.apiKeyId,

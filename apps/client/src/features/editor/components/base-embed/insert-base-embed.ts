@@ -4,6 +4,9 @@ import { notifications } from "@mantine/notifications";
 import api from "@/lib/api-client";
 import i18n from "@/i18n.ts";
 import { getApiErrorMessage } from "@/lib/api-error";
+import type { BaseTemplateType } from "@/open-base";
+
+type InsertBaseTemplate = BaseTemplateType | "calendar" | "timeline" | "form";
 
 function findBaseEmbedPlaceholderPos(
   editor: Editor,
@@ -22,7 +25,7 @@ function findBaseEmbedPlaceholderPos(
 
 export async function insertBaseEmbedBlock(
   editor: Editor,
-  opts: { template?: "kanban"; range?: Range } = {},
+  opts: { template?: InsertBaseTemplate; range?: Range } = {},
 ): Promise<void> {
   // @ts-ignore
   const parentPageId = editor.storage?.pageId as string | undefined;

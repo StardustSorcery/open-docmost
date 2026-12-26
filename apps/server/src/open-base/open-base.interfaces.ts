@@ -521,7 +521,7 @@ export interface BaseRealtimeOutboundEvent<TPayload = Record<string, unknown>> {
 }
 
 /**
- * Exact 6-method contract required by `apps/server/src/ws/base-realtime.bridge.ts`.
+ * Exact 7-method contract required by `apps/server/src/ws/base-realtime.bridge.ts`.
  * Provided via `OPEN_BASE_WS_SERVICE` by `OpenBaseFormulaRealtimeModule`.
  */
 export interface IOpenBaseWsService {
@@ -531,6 +531,7 @@ export interface IOpenBaseWsService {
   handleDisconnect(client: Socket): Promise<void>;
   removeUsersFromSpaceBases(userIds: string[], spaceId: string): Promise<void>;
   removeSubscribersWithoutAccess(pageIds: string[]): Promise<void>;
+  removeSpaceSubscribersWithoutAccess(spaceId: string): Promise<void>;
 }
 
 /**

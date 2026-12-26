@@ -41,7 +41,7 @@ export function useTreeMutation(spaceId: string): UseTreeMutation {
   const store = useStore();
   const createPageMutation = useCreatePageMutation();
   const updatePageMutation = useUpdatePageMutation();
-  const removePageMutation = useRemovePageMutation();
+  const removePageMutation = useRemovePageMutation(spaceId);
   const movePageMutation = useMovePageMutation();
   const navigate = useNavigate();
   const { spaceSlug, pageSlug } = useParams();
@@ -214,11 +214,12 @@ export function useTreeMutation(spaceId: string): UseTreeMutation {
 
   const handleDelete = useCallback(
     async (id: string) => {
-      const node = treeModel.find(
-        store.get(treeDataAtom),
-        id,
-      ) as SpaceTreeNode | null;
+      const tree = store.get(treeDataAtom);
+      const node = treeModel.find(tree, id) as SpaceTreeNode | null;
       const parentPageId = node?.parentPageId ?? null;
+      const parentNode = parentPageId
+        ? (treeModel.find(tree, parentPageId) as SpaceTreeNode | null)
+        : null;
       try {
         await removePageMutation.mutateAsync(id);
         setData((prev) => {
@@ -243,7 +244,11 @@ export function useTreeMutation(spaceId: string): UseTreeMutation {
           (node.slugId === pageSlug.split("-")[1] ||
             isPageInNode(node, pageSlug.split("-")[1]))
         ) {
-          navigate(getSpaceUrl(spaceSlug));
+          navigate(
+            parentNode
+              ? buildPageUrl(spaceSlug, parentNode.slugId, parentNode.name)
+              : getSpaceUrl(spaceSlug),
+          );
         }
 
         setTimeout(() => {
