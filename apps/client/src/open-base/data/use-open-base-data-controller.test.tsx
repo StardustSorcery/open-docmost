@@ -8,6 +8,11 @@ import {
   type IBaseInfoResponse,
   type IBaseRowsQueryResponse,
 } from "../types/open-base.types";
+import {
+  useOpenBaseRowBodyHasContentSync,
+  useOpenBaseRowPageController,
+} from "../types/open-base-row-bridge";
+import { baseQueryKeys } from "./base-query-keys";
 import "./index";
 
 const serviceMocks = vi.hoisted(() => ({
@@ -23,6 +28,9 @@ const serviceMocks = vi.hoisted(() => ({
   updateBaseRowCells: vi.fn(),
   moveBaseRow: vi.fn(),
   deleteBaseRows: vi.fn(),
+  ensureBaseRowPage: vi.fn(),
+  getBaseRowPageContent: vi.fn(),
+  getBaseRowByBodyPage: vi.fn(),
   createBaseView: vi.fn(),
   updateBaseView: vi.fn(),
   deleteBaseView: vi.fn(),
@@ -341,5 +349,196 @@ describe("useOpenBaseDataController & registerOpenBaseControllerHook", () => {
     expect(overridden.current.search).toBe("overridden");
     expect(serviceMocks.getBaseInfo).not.toHaveBeenCalled();
     expect(serviceMocks.queryBaseRows).not.toHaveBeenCalled();
+  });
+
+  it("wires ensureRowBodyPage and getRowBodyPageContent onto IOpenBaseController using canonicalPageId and resolved publicContext", async () => {
+    serviceMocks.getBaseInfo.mockResolvedValue(baseInfoFixture);
+    serviceMocks.queryBaseRows.mockResolvedValue(rowsFixture);
+    serviceMocks.ensureBaseRowPage.mockResolvedValue({
+      created: true,
+      page: {
+        id: "body-page-1",
+        slugId: "body123456",
+        title: "Milestone 1",
+        icon: null,
+        spaceId: "space-1",
+        spaceSlug: "eng",
+        hasContent: false,
+        content: null,
+        canOpenFullPage: true,
+      },
+      row: {
+        ...rowsFixture.rows[0],
+        bodyPage: {
+          id: "body-page-1",
+          slugId: "body123456",
+          hasContent: false,
+        },
+      },
+    });
+    serviceMocks.getBaseRowPageContent.mockResolvedValue({
+      page: {
+        id: "body-page-1",
+        slugId: "body123456",
+        title: "Milestone 1",
+        icon: null,
+        spaceId: "space-1",
+        spaceSlug: "eng",
+        hasContent: true,
+        content: { type: "doc", content: [] },
+        canOpenFullPage: true,
+      },
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <MemoryRouter initialEntries={["/share/shr_pub_1/p/roadmap-slug123456"]}>
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useOpenBaseController({
+          pageId: "slug123456",
+          embedded: false,
+          editable: true,
+        }),
+      { wrapper },
+    );
+
+    await waitFor(() =>
+      expect(result.current.base?.page.id).toBe("page-uuid-1"),
+    );
+
+    expect(typeof result.current.ensureRowBodyPage).toBe("function");
+    expect(typeof result.current.getRowBodyPageContent).toBe("function");
+
+    const ensured = await act(async () =>
+      result.current.ensureRowBodyPage!("row-1"),
+    );
+    expect(serviceMocks.ensureBaseRowPage).toHaveBeenCalledWith({
+      pageId: "page-uuid-1",
+      rowId: "row-1",
+    });
+    expect(ensured.page.slugId).toBe("body123456");
+
+    const content = await act(async () =>
+      result.current.getRowBodyPageContent!("row-1"),
+    );
+    expect(serviceMocks.getBaseRowPageContent).toHaveBeenCalledWith({
+      pageId: "page-uuid-1",
+      rowId: "row-1",
+      shareId: "shr_pub_1",
+    });
+    expect(content.page?.hasContent).toBe(true);
+  });
+
+  it("registers useOpenBaseRowPageController and useOpenBaseRowBodyHasContentSync to coordinate full-page row header and optimistic hasContent updates", async () => {
+    serviceMocks.getBaseRowByBodyPage.mockResolvedValue({
+      found: true,
+      basePage: baseInfoFixture.page,
+      row: {
+        ...rowsFixture.rows[0],
+        bodyPage: {
+          id: "body-page-1",
+          slugId: "body123456",
+          hasContent: false,
+        },
+      },
+      properties: baseInfoFixture.properties,
+      permissions: { canView: true, canEdit: true },
+    });
+    serviceMocks.updateBaseRowCells.mockResolvedValue({
+      row: {
+        ...rowsFixture.rows[0],
+        cells: { prpTitle: "Updated Milestone" },
+        bodyPage: {
+          id: "body-page-1",
+          slugId: "body123456",
+          hasContent: false,
+        },
+      },
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const rowsKey = baseQueryKeys.rows("page-uuid-1", {});
+    queryClient.setQueryData<IBaseRowsQueryResponse>(rowsKey, {
+      ...rowsFixture,
+      rows: [
+        {
+          ...rowsFixture.rows[0],
+          bodyPage: {
+            id: "body-page-1",
+            slugId: "body123456",
+            hasContent: false,
+          },
+        },
+      ],
+    });
+
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <MemoryRouter initialEntries={["/s/eng/p/milestone-1-body123456"]}>
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    const { result } = renderHook(
+      () => ({
+        rowPageCtrl: useOpenBaseRowPageController({
+          bodyPageId: "body-page-1",
+          editable: true,
+        }),
+        syncHasContent: useOpenBaseRowBodyHasContentSync(),
+      }),
+      { wrapper },
+    );
+
+    await waitFor(() =>
+      expect(result.current.rowPageCtrl.data?.found).toBe(true),
+    );
+    expect(serviceMocks.getBaseRowByBodyPage).toHaveBeenCalledWith({
+      bodyPageId: "body-page-1",
+    });
+
+    // Optimistic hasContent sync updates both rows cache and byBodyPage cache
+    act(() => {
+      result.current.syncHasContent({
+        basePageId: "page-uuid-1",
+        rowId: "row-1",
+        bodyPageId: "body-page-1",
+        hasContent: true,
+      });
+    });
+
+    expect(
+      queryClient.getQueryData<IBaseRowsQueryResponse>(rowsKey)?.rows[0]
+        .bodyPage?.hasContent,
+    ).toBe(true);
+    await waitFor(() => {
+      expect(result.current.rowPageCtrl.data?.row?.bodyPage?.hasContent).toBe(
+        true,
+      );
+    });
+
+    await act(async () => {
+      await result.current.rowPageCtrl.updateRowCells("page-uuid-1", "row-1", {
+        prpTitle: "Updated Milestone",
+      });
+    });
+    expect(serviceMocks.updateBaseRowCells).toHaveBeenCalledWith({
+      pageId: "page-uuid-1",
+      rowId: "row-1",
+      cells: { prpTitle: "Updated Milestone" },
+    });
   });
 });

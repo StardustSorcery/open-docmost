@@ -5,6 +5,10 @@ import {
   UNSAFE_NavigationContext,
 } from "react-router-dom";
 import type {
+  IOpenBaseRowPageController,
+  OpenBaseRowPageControllerParams,
+} from "../types/open-base-row-bridge";
+import type {
   BaseCellPatchMap,
   CreateBasePropertyInput,
   CreateBaseRowInput,
@@ -19,9 +23,14 @@ import type {
   UpdateBasePropertyInput,
   UpdateBaseViewInput,
 } from "../types/open-base.types";
-import { downloadBaseCsv, queryBaseRows } from "./base-api.service";
+import {
+  downloadBaseCsv,
+  getBaseRowPageContent,
+  queryBaseRows,
+} from "./base-api.service";
 import {
   useBaseQuery,
+  useBaseRowByBodyPageQuery,
   useBaseRowsQuery,
   useCreateBasePropertyMutation,
   useCreateBaseRowMutation,
@@ -29,6 +38,7 @@ import {
   useDeleteBasePropertyMutation,
   useDeleteBaseRowsMutation,
   useDeleteBaseViewMutation,
+  useEnsureBaseRowPageMutation,
   useMoveBasePropertyMutation,
   useMoveBaseRowMutation,
   useUpdateBasePropertyMutation,
@@ -269,6 +279,7 @@ export function useOpenBaseDataController(
   const updateRowCellsMutation = useUpdateBaseRowCellsMutation();
   const moveRowMutation = useMoveBaseRowMutation();
   const deleteRowsMutation = useDeleteBaseRowsMutation();
+  const ensureRowPageMutation = useEnsureBaseRowPageMutation();
 
   const createViewMutation = useCreateBaseViewMutation();
   const updateViewMutation = useUpdateBaseViewMutation();
@@ -412,6 +423,33 @@ export function useOpenBaseDataController(
     [deleteRowsMutation, canonicalPageId],
   );
 
+  const ensureRowBodyPage = useCallback(
+    (rowId: string) =>
+      ensureRowPageMutation.mutateAsync({
+        pageId: canonicalPageId,
+        rowId,
+      }),
+    [ensureRowPageMutation, canonicalPageId],
+  );
+
+  const getRowBodyPageContent = useCallback(
+    (rowId: string) =>
+      queryClient.fetchQuery({
+        queryKey: baseQueryKeys.rowPageContent(
+          canonicalPageId,
+          rowId,
+          resolvedPublicContext,
+        ),
+        queryFn: () =>
+          getBaseRowPageContent({
+            pageId: canonicalPageId,
+            rowId,
+            ...resolvedPublicContext,
+          }),
+      }),
+    [queryClient, canonicalPageId, resolvedPublicContext],
+  );
+
   const createView = useCallback(
     async (input: Omit<CreateBaseViewInput, "pageId">) => {
       const res = await createViewMutation.mutateAsync({
@@ -552,6 +590,75 @@ export function useOpenBaseDataController(
     deleteView,
 
     exportCsv,
+    broadcastPresence,
+    ensureRowBodyPage,
+    getRowBodyPageContent,
+  };
+}
+
+/**
+ * Production implementation of `UseOpenBaseRowPageControllerHook` consumed by `<BaseRowPageHeader />`.
+ */
+export function useOpenBaseRowPageDataController(
+  params: OpenBaseRowPageControllerParams,
+): IOpenBaseRowPageController {
+  const {
+    bodyPageId,
+    publicContext: explicitPublicContext,
+    enabled = true,
+  } = params;
+
+  const normalizedBodyPageId = bodyPageId?.trim() ?? "";
+  const isEnabled = enabled && Boolean(normalizedBodyPageId);
+  const resolvedPublicContext = useResolvedPublicContext(explicitPublicContext);
+  const isPublicView = isPublicAccessContext(resolvedPublicContext);
+
+  const byBodyQuery = useBaseRowByBodyPageQuery(
+    {
+      bodyPageId: normalizedBodyPageId,
+      ...resolvedPublicContext,
+    },
+    { enabled: isEnabled },
+  );
+
+  const basePageId =
+    byBodyQuery.data?.found && byBodyQuery.data.basePage?.id
+      ? byBodyQuery.data.basePage.id
+      : "";
+
+  const { presencePeers, broadcastPresence } = useBaseRealtimeSync({
+    pageId: basePageId,
+    enabled: isEnabled && Boolean(basePageId),
+    isPublicView,
+  });
+
+  const updateRowCellsMutation = useUpdateBaseRowCellsMutation();
+  const updatePropertyMutation = useUpdateBasePropertyMutation();
+
+  const updateRowCells = useCallback(
+    (pageId: string, rowId: string, cells: BaseCellPatchMap) =>
+      updateRowCellsMutation.mutateAsync({
+        pageId,
+        rowId,
+        cells,
+      }),
+    [updateRowCellsMutation],
+  );
+
+  const updateProperty = useCallback(
+    (input: UpdateBasePropertyInput) =>
+      updatePropertyMutation.mutateAsync(input),
+    [updatePropertyMutation],
+  );
+
+  return {
+    data: isEnabled ? (byBodyQuery.data ?? null) : null,
+    isLoading: isEnabled ? byBodyQuery.isLoading : false,
+    isError: isEnabled ? byBodyQuery.isError : false,
+    error: isEnabled ? (byBodyQuery.error ?? null) : null,
+    presencePeers,
+    updateRowCells,
+    updateProperty,
     broadcastPresence,
   };
 }

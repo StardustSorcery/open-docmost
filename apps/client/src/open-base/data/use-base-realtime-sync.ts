@@ -8,6 +8,7 @@ import type {
   IBaseInfoResponse,
   IBaseProperty,
   IBaseRow,
+  IBaseRowByBodyPageResponse,
   IBaseRowsQueryResponse,
   IBaseView,
 } from "../types/open-base.types";
@@ -193,6 +194,11 @@ export function useBaseRealtimeSync({
               queryKey: baseQueryKeys.rowsRoot(normalizedPageId),
             });
           }
+          queryClient.setQueriesData<IBaseRowByBodyPageResponse>(
+            { queryKey: baseQueryKeys.byBodyPageRoot() },
+            (old) =>
+              old?.found && old.row?.id === row.id ? { ...old, row } : old,
+          );
           break;
         }
 
@@ -251,6 +257,9 @@ export function useBaseRealtimeSync({
               queryKey: baseQueryKeys.rowsRoot(normalizedPageId),
             });
           }
+          queryClient.invalidateQueries({
+            queryKey: baseQueryKeys.byBodyPageRoot(),
+          });
           break;
         }
 
@@ -283,6 +292,27 @@ export function useBaseRealtimeSync({
               queryKey: baseQueryKeys.rowsRoot(normalizedPageId),
             });
           }
+          queryClient.setQueriesData<IBaseRowByBodyPageResponse>(
+            { queryKey: baseQueryKeys.byBodyPageRoot() },
+            (old) => {
+              if (!old?.found || old.basePage?.id !== normalizedPageId) {
+                return old;
+              }
+              const filtered = (old.properties ?? []).filter(
+                (p) => p.id !== property.id,
+              );
+              return {
+                ...old,
+                basePage: {
+                  ...old.basePage,
+                  ...(typeof nextVersion === "number"
+                    ? { baseSchemaVersion: nextVersion }
+                    : {}),
+                },
+                properties: [...filtered, property].sort(compareAsciiPosition),
+              };
+            },
+          );
           break;
         }
 
@@ -304,6 +334,26 @@ export function useBaseRealtimeSync({
                     : {}),
                 },
                 properties: old.properties
+                  .map((p) => (p.id === property.id ? property : p))
+                  .sort(compareAsciiPosition),
+              };
+            },
+          );
+          queryClient.setQueriesData<IBaseRowByBodyPageResponse>(
+            { queryKey: baseQueryKeys.byBodyPageRoot() },
+            (old) => {
+              if (!old?.found || old.basePage?.id !== normalizedPageId) {
+                return old;
+              }
+              return {
+                ...old,
+                basePage: {
+                  ...old.basePage,
+                  ...(typeof nextVersion === "number"
+                    ? { baseSchemaVersion: nextVersion }
+                    : {}),
+                },
+                properties: (old.properties ?? [])
                   .map((p) => (p.id === property.id ? property : p))
                   .sort(compareAsciiPosition),
               };

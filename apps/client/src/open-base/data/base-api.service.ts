@@ -10,15 +10,21 @@ import type {
   DeleteBasePropertyInput,
   DeleteBaseRowsInput,
   DeleteBaseViewInput,
+  EnsureBaseRowPageInput,
   ExportBaseCsvInput,
   GetBaseInfoInput,
+  GetBaseRowByBodyPageInput,
+  GetBaseRowPageContentInput,
   IBaseConvertResponse,
   IBaseCreateResponse,
   IBaseInfoResponse,
   IBasePropertyDeleteResponse,
   IBasePropertyMoveResponse,
   IBasePropertyMutationResponse,
+  IBaseRowByBodyPageResponse,
+  IBaseRowEnsurePageResponse,
   IBaseRowMutationResponse,
+  IBaseRowPageContentResponse,
   IBaseRowsDeleteResponse,
   IBaseRowsQueryResponse,
   IBaseViewDeleteResponse,
@@ -162,6 +168,38 @@ export async function deleteBaseRows(
   const res = await api.post<IBaseRowsDeleteResponse>(
     "/bases/rows/delete",
     input,
+  );
+  return res.data;
+}
+
+export async function ensureBaseRowPage(
+  input: EnsureBaseRowPageInput,
+): Promise<IBaseRowEnsurePageResponse> {
+  const res = await api.post<IBaseRowEnsurePageResponse>(
+    "/bases/rows/ensure-page",
+    input,
+  );
+  return res.data;
+}
+
+export async function getBaseRowPageContent(
+  input: GetBaseRowPageContentInput,
+): Promise<IBaseRowPageContentResponse> {
+  const payload = withNormalizedPublicContext(input);
+  const res = await api.post<IBaseRowPageContentResponse>(
+    "/bases/rows/page-content",
+    payload,
+  );
+  return res.data;
+}
+
+export async function getBaseRowByBodyPage(
+  input: GetBaseRowByBodyPageInput,
+): Promise<IBaseRowByBodyPageResponse> {
+  const payload = withNormalizedPublicContext(input);
+  const res = await api.post<IBaseRowByBodyPageResponse>(
+    "/bases/rows/by-body-page",
+    payload,
   );
   return res.data;
 }

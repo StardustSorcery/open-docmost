@@ -83,4 +83,30 @@ export const baseQueryKeys = {
 
   rows: (pageId: string, params: Omit<QueryBaseRowsInput, "pageId"> = {}) =>
     ["open-base", pageId, "rows", normalizeBaseRowsKeyParams(params)] as const,
+
+  rowPageContentRoot: (pageId: string) =>
+    ["open-base", pageId, "row-page-content"] as const,
+
+  rowPageContent: (
+    pageId: string,
+    rowId: string,
+    publicContext?: BasePublicAccessContext,
+  ) =>
+    [
+      "open-base",
+      pageId,
+      "row-page-content",
+      rowId,
+      normalizeBaseInfoKeyContext(publicContext),
+    ] as const,
+
+  byBodyPageRoot: () => ["open-base", "by-body-page"] as const,
+
+  byBodyPage: (bodyPageId: string, publicContext?: BasePublicAccessContext) =>
+    [
+      "open-base",
+      "by-body-page",
+      bodyPageId,
+      normalizeBaseInfoKeyContext(publicContext),
+    ] as const,
 };

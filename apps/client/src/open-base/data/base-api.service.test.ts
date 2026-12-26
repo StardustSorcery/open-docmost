@@ -3,7 +3,10 @@ import type {
   IBaseCreateResponse,
   IBaseInfoResponse,
   IBasePropertyMutationResponse,
+  IBaseRowByBodyPageResponse,
+  IBaseRowEnsurePageResponse,
   IBaseRowMutationResponse,
+  IBaseRowPageContentResponse,
   IBaseRowsDeleteResponse,
   IBaseRowsQueryResponse,
   IBaseViewMutationResponse,
@@ -18,9 +21,12 @@ import {
   deleteBaseRows,
   deleteBaseView,
   downloadBaseCsv,
+  ensureBaseRowPage,
   exportBaseCsv,
   extractCsvFileName,
   getBaseInfo,
+  getBaseRowByBodyPage,
+  getBaseRowPageContent,
   moveBaseProperty,
   moveBaseRow,
   queryBaseRows,
@@ -441,5 +447,109 @@ describe("base-api.service", () => {
     const result = await exportBaseCsv({ pageId: "page-1" }, "custom-name.csv");
     expect(result.fileName).toBe("custom-name.csv");
     expect(result.blob).toBe(csvBlob);
+  });
+
+  it("calls row body page endpoints (/bases/rows/ensure-page, /bases/rows/page-content, /bases/rows/by-body-page) and normalizes publicContext", async () => {
+    const ensureRes: IBaseRowEnsurePageResponse = {
+      created: true,
+      page: {
+        id: "body-page-1",
+        slugId: "body123456",
+        title: "Ship v1",
+        icon: null,
+        spaceId: "space-1",
+        spaceSlug: "eng",
+        hasContent: false,
+        content: null,
+        canOpenFullPage: true,
+      },
+      row: {
+        id: "row-1",
+        pageId: "page-1",
+        cells: { prpTitle: "Ship v1", __pageId: "body-page-1" },
+        computedCells: {},
+        position: "a0",
+        creatorId: "user-1",
+        lastUpdatedById: "user-1",
+        bodyPage: {
+          id: "body-page-1",
+          slugId: "body123456",
+          hasContent: false,
+        },
+        workspaceId: "ws-1",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    };
+    apiMocks.post.mockResolvedValueOnce({ data: ensureRes, status: 200 });
+    expect(
+      await ensureBaseRowPage({ pageId: "page-1", rowId: "row-1" }),
+    ).toEqual(ensureRes);
+    expect(apiMocks.post).toHaveBeenLastCalledWith("/bases/rows/ensure-page", {
+      pageId: "page-1",
+      rowId: "row-1",
+    });
+
+    const contentRes: IBaseRowPageContentResponse = {
+      page: {
+        ...ensureRes.page,
+        hasContent: true,
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Hello row body" }],
+            },
+          ],
+        },
+      },
+    };
+    apiMocks.post.mockResolvedValueOnce({ data: contentRes, status: 200 });
+    expect(
+      await getBaseRowPageContent({
+        pageId: "page-1",
+        rowId: "row-1",
+        shareId: "  shr_sub_1 ",
+        spaceSlug: "   ",
+      }),
+    ).toEqual(contentRes);
+    expect(apiMocks.post).toHaveBeenLastCalledWith("/bases/rows/page-content", {
+      pageId: "page-1",
+      rowId: "row-1",
+      shareId: "shr_sub_1",
+    });
+
+    const byBodyRes: IBaseRowByBodyPageResponse = {
+      found: true,
+      basePage: {
+        id: "page-1",
+        slugId: "base123456",
+        title: "Tasks",
+        icon: null,
+        spaceId: "space-1",
+        spaceSlug: "eng",
+        parentPageId: null,
+        isBase: true,
+        baseSchemaVersion: 1,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      row: ensureRes.row,
+      properties: [],
+      permissions: { canView: true, canEdit: true },
+    };
+    apiMocks.post.mockResolvedValueOnce({ data: byBodyRes, status: 200 });
+    expect(
+      await getBaseRowByBodyPage({
+        bodyPageId: "body-page-1",
+        spaceSlug: "  eng-docs  ",
+        shareId: "",
+      }),
+    ).toEqual(byBodyRes);
+    expect(apiMocks.post).toHaveBeenLastCalledWith("/bases/rows/by-body-page", {
+      bodyPageId: "body-page-1",
+      spaceSlug: "eng-docs",
+    });
   });
 });

@@ -319,6 +319,14 @@
   outline-offset: 1px;
 }
 
+.bodyPageIndicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--grid-muted);
+}
+
 .tableRegion.tableRegion.tableRegion .table.table td.groupHeaderCell {
   position: relative;
   background-color: var(--grid-header-bg);
