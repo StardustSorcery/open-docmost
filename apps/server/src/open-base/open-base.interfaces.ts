@@ -429,7 +429,12 @@ export interface ResolvedBaseAccess {
   canEdit: boolean;
   hasRestriction: boolean;
   isPublicAccess: boolean;
-  share?: { id: string; key: string; pageId: string | null; includeSubPages: boolean };
+  share?: {
+    id: string;
+    key: string;
+    pageId: string | null;
+    includeSubPages: boolean;
+  };
   publicSpaceId?: string;
 }
 
@@ -438,7 +443,10 @@ export interface ResolvedBaseAccess {
  * Provided via `OPEN_BASE_ACCESS_SERVICE` by `OpenBaseSchemaViewsModule`.
  */
 export interface IOpenBaseAccessService {
-  resolveBasePageOrThrow(pageIdOrSlugId: string, workspaceId: string): Promise<Page>;
+  resolveBasePageOrThrow(
+    pageIdOrSlugId: string,
+    workspaceId: string,
+  ): Promise<Page>;
 
   resolveReadAccess(
     pageIdOrSlugId: string,
@@ -517,7 +525,10 @@ export interface IOpenBaseWsService {
  */
 export interface IOpenBaseRealtimePublisher {
   publishBaseEvent<TPayload = Record<string, unknown>>(
-    event: Omit<BaseRealtimeOutboundEvent<TPayload>, 'operation' | 'timestamp'> & {
+    event: Omit<
+      BaseRealtimeOutboundEvent<TPayload>,
+      'operation' | 'timestamp'
+    > & {
       timestamp?: string;
     },
   ): void;

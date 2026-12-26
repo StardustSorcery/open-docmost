@@ -39,7 +39,10 @@ import {
 } from '../../integrations/audit/audit.service';
 import { Feature, FeatureKey } from '../../common/features';
 
-const PUBLIC_SPACE_FEATURES: FeatureKey[] = [Feature.PUBLIC_SPACE_APPEARANCE];
+const PUBLIC_SPACE_FEATURES: FeatureKey[] = [
+  Feature.PUBLIC_SPACE_APPEARANCE,
+  Feature.BASES,
+];
 
 @UseGuards(JwtAuthGuard)
 @Controller('public-spaces')
