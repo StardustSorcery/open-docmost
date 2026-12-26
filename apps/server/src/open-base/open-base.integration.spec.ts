@@ -3,7 +3,7 @@ import { parse as parseCookie } from 'cookie';
 import { CacheModule } from '@nestjs/cache-manager';
 import { Module, ValidationPipe } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { EventEmitterModule } from '@nestjs/event-emitter';
+import { EventEmitter2, EventEmitterModule } from '@nestjs/event-emitter';
 import {
   FastifyAdapter,
   NestFastifyApplication,
@@ -14,11 +14,10 @@ import { KYSELY_MODULE_CONNECTION_TOKEN } from 'nestjs-kysely';
 import { DatabaseModule } from '@docmost/db/database.module';
 import { PageListener } from '@docmost/db/listeners/page.listener';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
+import { SpaceMemberRepo } from '@docmost/db/repos/space/space-member.repo';
+import { WatcherRepo } from '@docmost/db/repos/watcher/watcher.repo';
 import type { User, Workspace } from '@docmost/db/types/entity.types';
-import type {
-  KyselyDB,
-  KyselyTransaction,
-} from '@docmost/db/types/kysely.types';
+import type { KyselyDB } from '@docmost/db/types/kysely.types';
 import { generateSlugId } from '../common/helpers';
 import { SpaceRole, UserRole } from '../common/helpers/types/permission';
 import { TransformHttpResponseInterceptor } from '../common/interceptors/http-response.interceptor';
@@ -26,7 +25,6 @@ import { TokenService } from '../core/auth/services/token.service';
 import { JwtStrategy } from '../core/auth/strategies/jwt.strategy';
 import { TokenModule } from '../core/auth/token.module';
 import { CaslModule } from '../core/casl/casl.module';
-import type { CreatePageDto } from '../core/page/dto/create-page.dto';
 import { PageAccessModule } from '../core/page/page-access/page-access.module';
 import { PageModule } from '../core/page/page.module';
 import { PageService } from '../core/page/services/page.service';
@@ -36,6 +34,7 @@ import { SessionActivityService } from '../core/session/session-activity.service
 import { ShareModule } from '../core/share/share.module';
 import { ShareService } from '../core/share/share.service';
 import { SpaceModule } from '../core/space/space.module';
+import { WatcherService } from '../core/watcher/watcher.service';
 import { WorkspaceModule } from '../core/workspace/workspace.module';
 import { WorkspaceService } from '../core/workspace/services/workspace.service';
 import { NoopAuditModule } from '../integrations/audit/audit.module';
@@ -43,40 +42,41 @@ import { EnvironmentModule } from '../integrations/environment/environment.modul
 import type { SelectPropertyOptions } from './open-base.interfaces';
 import { OpenBaseModule } from './open-base.module';
 
-class RealDbTestPageService {
-  constructor(private readonly pageRepo: PageRepo) {}
-
-  async create(
-    userId: string,
-    workspaceId: string,
-    dto: CreatePageDto,
-    trx?: KyselyTransaction,
-    isBase: boolean = false,
-  ) {
-    return this.pageRepo.insertPage(
-      {
-        slugId: generateSlugId(),
-        title: dto.title ?? '',
-        position: generateJitteredKeyBetween(null, null),
-        icon: dto.icon,
-        parentPageId: dto.parentPageId,
-        spaceId: dto.spaceId,
-        creatorId: userId,
-        workspaceId,
-        lastUpdatedById: userId,
-        isBase,
-      },
-      trx,
-    );
-  }
-}
-
 @Module({
   providers: [
     {
       provide: PageService,
-      inject: [PageRepo],
-      useFactory: (pageRepo: PageRepo) => new RealDbTestPageService(pageRepo),
+      inject: [
+        PageRepo,
+        KYSELY_MODULE_CONNECTION_TOKEN(),
+        EventEmitter2,
+        WatcherRepo,
+        SpaceMemberRepo,
+      ],
+      useFactory: (
+        pageRepo: PageRepo,
+        db: KyselyDB,
+        eventEmitter: EventEmitter2,
+        watcherRepo: WatcherRepo,
+        spaceMemberRepo: SpaceMemberRepo,
+      ) =>
+        new PageService(
+          pageRepo,
+          null as any,
+          null as any,
+          db,
+          null as any,
+          { add: async () => undefined } as any,
+          { add: async () => undefined } as any,
+          { add: async () => undefined } as any,
+          eventEmitter,
+          null as any,
+          new WatcherService(watcherRepo, spaceMemberRepo),
+          null as any,
+          null as any,
+          null as any,
+          null as any,
+        ),
     },
   ],
   exports: [PageService],
@@ -1147,5 +1147,81 @@ describe('OpenBaseModule PostgreSQL Integration (Real Kysely SQL)', () => {
       .deleteFrom('shares')
       .where('workspaceId', '=', workspaceId)
       .execute();
+  });
+
+  it('resolves 18 parallel POST /api/bases/rows/ensure-page requests on the same unlinked row via real PageService.create without connection pool deadlock', async () => {
+    const authHeaders = { cookie: `authToken=${sessionJwt}` };
+
+    const createBaseRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/create',
+      headers: authHeaders,
+      payload: {
+        spaceId,
+        title: 'Concurrency Pool Exhaustion Base',
+      },
+    });
+    expect(createBaseRes.statusCode).toBe(200);
+    const createdBase = createBaseRes.json().data;
+    const basePageId: string = createdBase.id;
+    const titleProp = createdBase.properties.find((p: any) => p.isPrimary);
+
+    const createRowRes = await app.inject({
+      method: 'POST',
+      url: '/api/bases/rows/create',
+      headers: authHeaders,
+      payload: {
+        pageId: basePageId,
+        cells: { [titleProp.id]: 'High Concurrency Row' },
+      },
+    });
+    expect(createRowRes.statusCode).toBe(200);
+    const rowId: string = createRowRes.json().data.row.id;
+
+    // 18 concurrent callers exceeds the default DATABASE_MAX_POOL (10), proving
+    // PageService.create executes every SQL query strictly on the caller's trx!
+    const concurrency = 18;
+    let deadlockTimer: NodeJS.Timeout | undefined;
+    const responses = await Promise.race([
+      Promise.all(
+        Array.from({ length: concurrency }, () =>
+          app.inject({
+            method: 'POST',
+            url: '/api/bases/rows/ensure-page',
+            headers: authHeaders,
+            payload: { pageId: basePageId, rowId },
+          }),
+        ),
+      ),
+      new Promise<never>((_, reject) => {
+        deadlockTimer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                'Timed out waiting for parallel ensure-page calls (connection pool deadlock in PageService.create)',
+              ),
+            ),
+          4000,
+        );
+      }),
+    ]).finally(() => {
+      if (deadlockTimer) clearTimeout(deadlockTimer);
+    });
+
+    expect(responses).toHaveLength(concurrency);
+    for (const res of responses) {
+      expect(res.statusCode).toBe(200);
+    }
+
+    const payloads = responses.map((r) => r.json().data);
+    const createdTrueCount = payloads.filter((p) => p.created === true).length;
+    const createdFalseCount = payloads.filter(
+      (p) => p.created === false,
+    ).length;
+    expect(createdTrueCount).toBe(1);
+    expect(createdFalseCount).toBe(concurrency - 1);
+
+    const distinctBodyPageIds = new Set(payloads.map((p) => p.page.id));
+    expect(distinctBodyPageIds.size).toBe(1);
   });
 });
