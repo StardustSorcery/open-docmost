@@ -80,6 +80,7 @@ export function BaseSortBuilder({
       position="bottom-start"
       width={380}
       withinPortal
+      hideDetached={false}
       shadow="md"
     >
       <Popover.Target>

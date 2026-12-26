@@ -1,6 +1,7 @@
 import React from "react";
 import { Badge, Tooltip } from "@mantine/core";
 import { IconAlertCircle } from "@tabler/icons-react";
+import { useTranslation } from "react-i18next";
 import type {
   FormulaPropertyOptions,
   IBaseProperty,
@@ -23,11 +24,14 @@ export function ComputedCell({
   members,
   wrapCells = false,
 }: ComputedCellProps) {
+  const { t } = useTranslation();
+
   if (property.type === "formula") {
     const rawComputed = row.computedCells?.[property.id];
     const formatted = formatFormulaValue(
       rawComputed,
       property.typeOptions as FormulaPropertyOptions | null,
+      t,
     );
 
     if (formatted.isError && formatted.error) {

@@ -51,6 +51,7 @@ import {
   getDefaultTypeOptionsForType,
   getOptionStatusGroupKey,
   getPropertyChoiceOptions,
+  OPTION_COLOR_LABELS,
   pickNextOptionColor,
   PROPERTY_TYPE_META,
   SYSTEM_PROPERTY_TYPES,
@@ -231,7 +232,7 @@ export function BaseColumnHeader({
 
   const formulaValidation =
     property.type === "formula"
-      ? validateFormulaSyntax(draftFormula, allProperties, property.id)
+      ? validateFormulaSyntax(draftFormula, allProperties, property.id, t)
       : { valid: true as const, referencedPropertyIds: [] };
 
   const handleSaveFormula = () => {
@@ -562,7 +563,7 @@ export function BaseColumnHeader({
                             >
                               {BASE_OPTION_COLORS.map((c) => (
                                 <option key={c} value={c}>
-                                  {c}
+                                  {t(OPTION_COLOR_LABELS[c])}
                                 </option>
                               ))}
                             </select>
@@ -581,9 +582,13 @@ export function BaseColumnHeader({
                                   })
                                 }
                               >
-                                <option value="todo">To-do</option>
-                                <option value="in_progress">In progress</option>
-                                <option value="complete">Complete</option>
+                                <option value="todo">{t("To-do")}</option>
+                                <option value="in_progress">
+                                  {t("In progress")}
+                                </option>
+                                <option value="complete">
+                                  {t("Complete")}
+                                </option>
                               </select>
                             )}
                             <ActionIcon
@@ -675,7 +680,7 @@ export function BaseColumnHeader({
                         <option value="iso">YYYY-MM-DD</option>
                         <option value="us">MM/DD/YYYY</option>
                         <option value="eu">DD/MM/YYYY</option>
-                        <option value="friendly">Friendly</option>
+                        <option value="friendly">{t("Friendly")}</option>
                       </select>
                     </div>
                     {dateOpts?.includeTime && (
@@ -697,8 +702,8 @@ export function BaseColumnHeader({
                             })
                           }
                         >
-                          <option value="24h">24-hour</option>
-                          <option value="12h">12-hour</option>
+                          <option value="24h">{t("24-hour")}</option>
+                          <option value="12h">{t("12-hour")}</option>
                         </select>
                       </div>
                     )}
@@ -835,7 +840,9 @@ export function BaseColumnHeader({
                                 key={p.id}
                                 variant="default"
                                 size="compact-xs"
-                                aria-label={`Insert ${snippet}`}
+                                aria-label={t("Insert {{snippet}}", {
+                                  snippet,
+                                })}
                                 onClick={() =>
                                   setDraftFormula((prev) =>
                                     prev ? `${prev} ${snippet}` : snippet,
@@ -1057,7 +1064,7 @@ export function BaseAddPropertyHeader({
                       justify="flex-start"
                       fullWidth
                       aria-label={t("Create {{type}} property", {
-                        type: meta.label,
+                        type: t(meta.label),
                       })}
                       leftSection={<TypeIcon size={14} aria-hidden="true" />}
                       onClick={() => handleSelectType(typeKey)}
@@ -1085,7 +1092,7 @@ export function BaseAddPropertyHeader({
                       justify="flex-start"
                       fullWidth
                       aria-label={t("Create {{type}} property", {
-                        type: meta.label,
+                        type: t(meta.label),
                       })}
                       leftSection={<TypeIcon size={14} aria-hidden="true" />}
                       onClick={() => handleSelectType(typeKey)}

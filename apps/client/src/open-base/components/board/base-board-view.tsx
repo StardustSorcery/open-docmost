@@ -115,6 +115,7 @@ export function BaseBoardView({
     members,
     serverGroups,
     true,
+    t,
   );
 
   const cardProperties = visibleProperties.filter(

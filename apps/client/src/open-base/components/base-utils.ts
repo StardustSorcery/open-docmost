@@ -229,6 +229,21 @@ export function pickNextOptionColor(index: number): BaseOptionColor {
   return BASE_OPTION_COLORS[Math.abs(index) % BASE_OPTION_COLORS.length];
 }
 
+export const OPTION_COLOR_LABELS: Record<BaseOptionColor, string> = {
+  gray: "Gray",
+  brown: "Brown",
+  orange: "Orange",
+  yellow: "Yellow",
+  green: "Green",
+  teal: "Teal",
+  blue: "Blue",
+  indigo: "Indigo",
+  violet: "Violet",
+  purple: "Purple",
+  pink: "Pink",
+  red: "Red",
+};
+
 export function getOptionBadgeProps(color: BaseOptionColor | undefined): {
   color: string;
   style?: CSSProperties;
@@ -484,6 +499,7 @@ export function formatBaseDate(
 export function formatFormulaValue(
   value: FormulaEvaluatedValue | undefined,
   options?: FormulaPropertyOptions | null,
+  t: (key: string) => string = (k) => k,
 ): {
   text: string;
   isError: boolean;
@@ -536,7 +552,7 @@ export function formatFormulaValue(
   }
 
   if (typeof value === "boolean") {
-    return { text: value ? "True" : "False", isError: false };
+    return { text: value ? t("True") : t("False"), isError: false };
   }
 
   if (Array.isArray(value)) {
@@ -788,6 +804,7 @@ export function buildRowGroups(
   members: IBaseUserSummary[],
   serverGroups?: IBaseRowGroupSummary[],
   includeEmptyOptionBuckets = true,
+  t: (key: string) => string = (k) => k,
 ): ComputedRowGroupBucket[] {
   const serverCountByKey = new Map(
     (serverGroups ?? []).map((g) => [g.key, g.count]),
@@ -831,7 +848,7 @@ export function buildRowGroups(
     if (emptyRows.length > 0 || serverCountByKey.has("__empty__")) {
       result.push({
         key: "__empty__",
-        label: "No value",
+        label: t("No value"),
         color: "gray",
         rows: emptyRows,
         totalCount: serverCountByKey.get("__empty__") ?? emptyRows.length,
@@ -850,7 +867,7 @@ export function buildRowGroups(
     return [
       {
         key: "true",
-        label: "True",
+        label: t("True"),
         color: "green",
         rows: checkedRows,
         totalCount: serverCountByKey.get("true") ?? checkedRows.length,
@@ -858,7 +875,7 @@ export function buildRowGroups(
       },
       {
         key: "false",
-        label: "False",
+        label: t("False"),
         color: "gray",
         rows: uncheckedRows,
         totalCount: serverCountByKey.get("false") ?? uncheckedRows.length,
@@ -905,7 +922,7 @@ export function buildRowGroups(
     if (unassigned.length > 0 || result.length === 0) {
       result.push({
         key: "__empty__",
-        label: "No value",
+        label: t("No value"),
         color: "gray",
         rows: unassigned,
         totalCount: serverCountByKey.get("__empty__") ?? unassigned.length,

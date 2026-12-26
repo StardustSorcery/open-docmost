@@ -286,7 +286,7 @@ export function TextCell({
             onOpenRow(row.id);
           }}
         >
-          {t("Open")}
+          {t("Open record", { defaultValue: "Open" })}
         </button>
       )}
     </div>

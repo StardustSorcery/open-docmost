@@ -154,6 +154,7 @@ export function BaseFilterBuilder({
       position="bottom-start"
       width={440}
       withinPortal
+      hideDetached={false}
       shadow="md"
     >
       <Popover.Target>
@@ -192,8 +193,8 @@ export function BaseFilterBuilder({
                   onChange(filters, e.target.value === "or" ? "or" : "and")
                 }
               >
-                <option value="and">AND</option>
-                <option value="or">OR</option>
+                <option value="and">{t("AND")}</option>
+                <option value="or">{t("OR")}</option>
               </select>
             )}
           </Group>

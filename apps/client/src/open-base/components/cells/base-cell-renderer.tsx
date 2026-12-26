@@ -1,4 +1,5 @@
 import React from "react";
+import { useTranslation } from "react-i18next";
 import type {
   BaseCellPatchValue,
   BasePresencePeer,
@@ -64,11 +65,14 @@ export function BaseCellRenderer({
   onFocusCell,
   onBlurCell,
 }: BaseCellRendererProps) {
+  const { t } = useTranslation();
   const activePeers = presencePeers.filter(
     (peer) => peer.rowId === row.id && peer.propertyId === property.id,
   );
   const peerNames = activePeers
-    .map((p) => members.find((m) => m.id === p.userId)?.name ?? "Collaborator")
+    .map(
+      (p) => members.find((m) => m.id === p.userId)?.name ?? t("Collaborator"),
+    )
     .join(", ");
 
   let cellBody: React.ReactNode;

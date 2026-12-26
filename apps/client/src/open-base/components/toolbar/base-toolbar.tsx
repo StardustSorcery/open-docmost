@@ -172,6 +172,7 @@ export function BaseToolbar({
               position="bottom-start"
               width={240}
               withinPortal
+              hideDetached={false}
               shadow="md"
             >
               <Popover.Target>

@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import i18next, { type i18n as I18nInstance } from "i18next";
 import postcss from "postcss";
 import React from "react";
 import {
@@ -10,8 +11,13 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  BASE_OPTION_COLORS,
+  BASE_PROPERTY_TYPES,
+} from "../types/open-base.types";
 import { BaseView } from "./base-view";
 import { BaseTableSkeleton } from "./base-table-skeleton";
+import { getOperatorsForPropertyType, PROPERTY_TYPE_META } from "./base-utils";
 import {
   createMockController,
   createSampleBaseInfo,
@@ -20,17 +26,31 @@ import {
   renderWithBaseProviders,
 } from "./test-utils";
 
+let activeTestI18n: I18nInstance | null = null;
+
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (key: string, opts?: Record<string, unknown>) => {
-      if (!opts) return key;
-      return Object.entries(opts).reduce(
-        (acc, [k, v]) =>
-          acc.replace(new RegExp(`{{\\s*${k}\\s*}}`, "g"), String(v)),
-        key,
-      );
-    },
-  }),
+  useTranslation: () => {
+    if (activeTestI18n) {
+      return {
+        t: activeTestI18n.t.bind(activeTestI18n),
+        i18n: activeTestI18n,
+      };
+    }
+    return {
+      t: (key: string, opts?: Record<string, unknown>) => {
+        const baseStr =
+          typeof opts?.defaultValue === "string" ? opts.defaultValue : key;
+        if (!opts) return baseStr;
+        return Object.entries(opts).reduce(
+          (acc, [k, v]) =>
+            k === "defaultValue"
+              ? acc
+              : acc.replace(new RegExp(`{{\\s*${k}\\s*}}`, "g"), String(v)),
+          baseStr,
+        );
+      },
+    };
+  },
 }));
 
 describe("BaseTableSkeleton", () => {
@@ -913,5 +933,327 @@ describe("BaseView", () => {
     expect(footerDecls["border-top"]).toBe("0");
     expect(footerDecls["border-left"]).toBe("0");
     expect(footerDecls["border-right"]).toBe("0");
+  });
+});
+
+describe("BaseView Japanese (ja-JP) localization", () => {
+  const enLocalePath = resolve(
+    __dirname,
+    "../../../public/locales/en-US/translation.json",
+  );
+  const jaLocalePath = resolve(
+    __dirname,
+    "../../../public/locales/ja-JP/translation.json",
+  );
+
+  function loadLocaleResources() {
+    const en = JSON.parse(readFileSync(enLocalePath, "utf8")) as Record<
+      string,
+      string
+    >;
+    const ja = JSON.parse(readFileSync(jaLocalePath, "utf8")) as Record<
+      string,
+      string
+    >;
+    return { en, ja };
+  }
+
+  function collectOpenBaseSourceFiles(dir: string): string[] {
+    const files: string[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        files.push(...collectOpenBaseSourceFiles(fullPath));
+      } else if (
+        /\.(ts|tsx)$/.test(entry.name) &&
+        !/\.test\.(ts|tsx)$/.test(entry.name) &&
+        entry.name !== "test-utils.tsx"
+      ) {
+        files.push(fullPath);
+      }
+    }
+    return files;
+  }
+
+  beforeEach(async () => {
+    installDomMocks();
+    const { en, ja } = loadLocaleResources();
+    const inst = i18next.createInstance();
+    await inst.init({
+      lng: "ja-JP",
+      fallbackLng: "en-US",
+      load: "currentOnly",
+      interpolation: { escapeValue: false },
+      resources: {
+        "en-US": { translation: en },
+        "ja-JP": { translation: ja },
+      },
+    });
+    activeTestI18n = inst;
+  });
+
+  afterEach(() => {
+    activeTestI18n = null;
+    cleanup();
+  });
+
+  it("parses en-US and ja-JP translation.json cleanly and covers every t(...) key and dynamic label in open-base", () => {
+    const { en, ja } = loadLocaleResources();
+    const openBaseRoot = resolve(__dirname, "..");
+    const sourceFiles = collectOpenBaseSourceFiles(openBaseRoot);
+    expect(sourceFiles.length).toBeGreaterThan(15);
+
+    const requiredKeys = new Set<string>();
+    const literalKeyRe = /\bt\(\s*(["'])((?:\\.|(?!\1).)*)\1/g;
+
+    for (const file of sourceFiles) {
+      const src = readFileSync(file, "utf8");
+      let match: RegExpExecArray | null;
+      while ((match = literalKeyRe.exec(src)) !== null) {
+        requiredKeys.add(match[2].replace(/\\(["'])/g, "$1"));
+      }
+    }
+
+    // Dynamic property type labels, filter operators, option color labels, and status groups
+    for (const propType of BASE_PROPERTY_TYPES) {
+      requiredKeys.add(PROPERTY_TYPE_META[propType].label);
+      for (const op of getOperatorsForPropertyType(propType)) {
+        requiredKeys.add(op.label);
+      }
+    }
+    for (const color of BASE_OPTION_COLORS) {
+      const capitalized = color.charAt(0).toUpperCase() + color.slice(1);
+      requiredKeys.add(capitalized);
+    }
+    for (const statusGroup of ["To-do", "In progress", "Complete"]) {
+      requiredKeys.add(statusGroup);
+    }
+
+    const missingInEn = [...requiredKeys]
+      .filter((k) => !Object.prototype.hasOwnProperty.call(en, k))
+      .sort();
+    const missingInJa = [...requiredKeys]
+      .filter((k) => !Object.prototype.hasOwnProperty.call(ja, k))
+      .sort();
+
+    expect(missingInEn).toEqual([]);
+    expect(missingInJa).toEqual([]);
+
+    // Keep upstream space-access meaning of "Open" intact while dedicated record open key maps to "開く"
+    expect(ja["Open"]).toBe("制限なし");
+    expect(en["Open record"]).toBe("Open");
+    expect(ja["Open record"]).toBe("開く");
+  });
+
+  it("renders row hover open button as '開く' (never '制限なし') and localizes toolbar, popovers, column types, and row detail drawer in Japanese", async () => {
+    const views = createSampleViews();
+    views[0].config = {
+      filters: [
+        {
+          id: "flt-1",
+          propertyId: "prpTitle",
+          operator: "contains",
+          value: "Launch",
+        },
+        {
+          id: "flt-2",
+          propertyId: "prpBudget",
+          operator: "gte",
+          value: 100,
+        },
+      ],
+      sorts: [{ propertyId: "prpBudget", direction: "asc" }],
+    };
+    const base = createSampleBaseInfo({ views });
+    const controller = createMockController({
+      base,
+      activeView: views[0],
+      filters: views[0].config.filters,
+      sorts: views[0].config.sorts,
+    });
+
+    renderWithBaseProviders(
+      <BaseView pageId="page-base-1" editable controller={controller} />,
+    );
+
+    // 1. Row hover trigger renders "開く" and NEVER "制限なし"
+    expect(screen.queryByText("制限なし")).toBeNull();
+    const openRowButtons = screen.getAllByText("開く");
+    expect(openRowButtons.length).toBeGreaterThanOrEqual(2);
+    const openAlphaBtn = screen.getByRole("button", {
+      name: "行 Launch Alpha を開く",
+    });
+    expect(openAlphaBtn.textContent).toBe("開く");
+
+    // 2. Toolbar buttons & search input render natural Japanese
+    expect(screen.getByRole("button", { name: "ビューを追加" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^フィルター/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^並べ替え/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^プロパティ$/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "グループ化" })).toBeTruthy();
+    expect(screen.getByLabelText("行を検索")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "CSVをエクスポート" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "新規" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "新規行" })).toBeTruthy();
+
+    // 3. Filter popover renders Japanese operators & conjunctions
+    fireEvent.click(screen.getByRole("button", { name: /^フィルター/ }));
+    expect(await screen.findByRole("option", { name: "かつ" })).toBeTruthy();
+    expect(screen.getByText("条件")).toBeTruthy();
+    expect(screen.getByRole("option", { name: "または" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "含む" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "以上" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "フィルターを追加" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "リセット" })).toBeTruthy();
+
+    // 4. Sort popover renders Japanese directions
+    fireEvent.click(screen.getByRole("button", { name: /^並べ替え/ }));
+    expect(await screen.findByRole("option", { name: "昇順" })).toBeTruthy();
+    expect(screen.getByText("並べ替え条件")).toBeTruthy();
+    expect(screen.getByRole("option", { name: "降順" })).toBeTruthy();
+
+    // 5. Properties visibility popover renders Japanese labels
+    fireEvent.click(screen.getByRole("button", { name: /^プロパティ$/ }));
+    expect(
+      await screen.findByRole("button", { name: "すべて表示" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "すべて非表示" })).toBeTruthy();
+
+    // 6. Add Property menu renders all 17 Japanese property type labels
+    fireEvent.click(screen.getByRole("button", { name: "プロパティを追加" }));
+    for (const jaTypeLabel of [
+      "テキスト",
+      "数値",
+      "選択",
+      "複数選択",
+      "ステータス",
+      "日付",
+      "チェックボックス",
+      "URL",
+      "メールアドレス",
+      "ユーザー",
+      "ページ",
+      "リレーション",
+      "数式",
+      "作成日時",
+      "最終編集日時",
+      "作成者",
+      "最終編集者",
+    ]) {
+      expect(
+        await screen.findByRole("button", {
+          name: `${jaTypeLabel}プロパティを作成`,
+        }),
+      ).toBeTruthy();
+    }
+
+    // 7. Column config popovers (Status options/colors/groups & Formula editor) render Japanese
+    fireEvent.click(screen.getByRole("button", { name: /^Status$/ }));
+    expect(await screen.findByLabelText("プロパティ名")).toBeTruthy();
+    expect(screen.getByLabelText("プロパティの種類")).toBeTruthy();
+    const colorSelect = screen.getByLabelText("オプション Not started の色");
+    expect(
+      within(colorSelect).getByRole("option", { name: "灰色" }),
+    ).toBeTruthy();
+    expect(
+      within(colorSelect).getByRole("option", { name: "茶色" }),
+    ).toBeTruthy();
+    const groupSelect = screen.getByLabelText(
+      "オプション Not started のステータスグループ",
+    );
+    expect(
+      within(groupSelect).getByRole("option", { name: "未着手" }),
+    ).toBeTruthy();
+    expect(
+      within(groupSelect).getByRole("option", { name: "進行中" }),
+    ).toBeTruthy();
+    expect(
+      within(groupSelect).getByRole("option", { name: "完了" }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Summary Formula$/ }));
+    const formulaTextarea = await screen.findByLabelText("数式");
+    expect(screen.getByText("有効な数式")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "数式を保存" })).toBeTruthy();
+    fireEvent.change(formulaTextarea, {
+      target: { value: 'prop("Summary Formula")' },
+    });
+    expect(await screen.findByText(/循環参照が検出されました/)).toBeTruthy();
+
+    // 8. Batch selection bar renders Japanese count & actions
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: "読み込まれているすべての行を選択",
+      }),
+    );
+    expect(screen.getByText("2 件を選択中")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "選択した行を削除" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "選択をクリア" })).toBeTruthy();
+
+    // 9. Row Detail Drawer renders Japanese title, fields, empty placeholders, and delete action
+    fireEvent.click(openAlphaBtn);
+    const drawer = await screen.findByRole("dialog", {
+      name: "レコードの詳細",
+    });
+    expect(within(drawer).getByText("レコードの詳細")).toBeTruthy();
+    expect(within(drawer).getByLabelText("レコードのタイトル")).toBeTruthy();
+    expect(
+      within(drawer).getByRole("button", { name: "行を削除" }),
+    ).toBeTruthy();
+  });
+
+  it("localizes Kanban Board view controls and empty grouping prompt in Japanese", async () => {
+    const views = createSampleViews();
+    const base = createSampleBaseInfo({ views });
+    const controller = createMockController({
+      base,
+      activeView: views[1],
+      activeViewId: views[1].id,
+    });
+
+    const { unmount } = renderWithBaseProviders(
+      <BaseView pageId="page-base-1" editable controller={controller} />,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Done にカードを追加" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "カード Launch Alpha を開く" }),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "カード Launch Alpha を移動" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "Done に移動" }),
+    ).toBeTruthy();
+    unmount();
+
+    const noGroupBase = createSampleBaseInfo();
+    noGroupBase.properties = noGroupBase.properties.filter(
+      (p) => p.type !== "status" && p.type !== "select",
+    );
+    noGroupBase.views[1].config = {};
+    const noGroupCtrl = createMockController({
+      base: noGroupBase,
+      activeView: noGroupBase.views[1],
+      activeViewId: noGroupBase.views[1].id,
+    });
+
+    renderWithBaseProviders(
+      <BaseView pageId="page-base-1" editable controller={noGroupCtrl} />,
+    );
+    expect(
+      screen.getByText("このボードにはまだグループ化プロパティがありません。"),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "ステータスプロパティを作成" }),
+    ).toBeTruthy();
   });
 });

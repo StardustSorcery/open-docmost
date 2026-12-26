@@ -274,7 +274,7 @@ export function ChoiceCell({
                 return (
                   <div key={group.key}>
                     <Text size="xs" fw={600} c="dimmed" mb={2}>
-                      {group.name}
+                      {t(group.name)}
                     </Text>
                     <Stack gap={2}>
                       {groupOpts.map((opt) => {

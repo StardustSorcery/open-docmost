@@ -9,6 +9,20 @@ import type {
  * Keeps `components/` 100% self-contained with zero cross-slice imports.
  */
 
+export type FormulaTranslateFn = (
+  key: string,
+  opts?: Record<string, unknown>,
+) => string;
+
+const defaultFormulaTranslate: FormulaTranslateFn = (key, opts) => {
+  if (!opts) return key;
+  return Object.entries(opts).reduce(
+    (acc, [k, v]) =>
+      acc.replace(new RegExp(`{{\\s*${k}\\s*}}`, "g"), String(v)),
+    key,
+  );
+};
+
 export interface FormulaValidationResult {
   valid: boolean;
   referencedPropertyIds?: string[];
@@ -35,7 +49,10 @@ const MAX_FORMULA_CHARS = 4096;
 const MAX_AST_DEPTH = 64;
 const MAX_AST_NODES = 512;
 
-function tokenizeFormula(src: string): Token[] | { error: string } {
+function tokenizeFormula(
+  src: string,
+  t: FormulaTranslateFn = defaultFormulaTranslate,
+): Token[] | { error: string } {
   const tokens: Token[] = [];
   let i = 0;
 
@@ -72,7 +89,7 @@ function tokenizeFormula(src: string): Token[] | { error: string } {
         const c = src[i];
         if (c === "\\") {
           if (i + 1 >= src.length) {
-            return { error: "Unterminated escape in string literal" };
+            return { error: t("Unterminated escape in string literal") };
           }
           val += src[i + 1];
           i += 2;
@@ -87,7 +104,7 @@ function tokenizeFormula(src: string): Token[] | { error: string } {
         i += 1;
       }
       if (!closed) {
-        return { error: "Unterminated string literal" };
+        return { error: t("Unterminated string literal") };
       }
       tokens.push({ type: "string", value: val });
       continue;
@@ -120,7 +137,7 @@ function tokenizeFormula(src: string): Token[] | { error: string } {
       let dots = 0;
       while (i < src.length && (/\d/.test(src[i]) || src[i] === ".")) {
         if (src[i] === ".") dots += 1;
-        if (dots > 1) return { error: "Invalid numeric literal" };
+        if (dots > 1) return { error: t("Invalid numeric literal") };
         num += src[i];
         i += 1;
       }
@@ -144,7 +161,7 @@ function tokenizeFormula(src: string): Token[] | { error: string } {
       continue;
     }
 
-    return { error: `Unexpected character "${ch}"` };
+    return { error: t('Unexpected character "{{char}}"', { char: ch }) };
   }
 
   tokens.push({ type: "eof", value: "" });
@@ -156,12 +173,13 @@ interface ParseState {
   pos: number;
   nodeCount: number;
   propNames: string[];
+  t: FormulaTranslateFn;
 }
 
 function bumpNode(state: ParseState, depth: number): string | null {
   state.nodeCount += 1;
   if (depth > MAX_AST_DEPTH || state.nodeCount > MAX_AST_NODES) {
-    return "Formula exceeds complexity limit";
+    return state.t("Formula exceeds complexity limit");
   }
   return null;
 }
@@ -287,7 +305,7 @@ function parsePrimary(state: ParseState, depth: number): string | null {
 
   const tok = state.tokens[state.pos];
   if (!tok || tok.type === "eof") {
-    return "Unexpected end of formula";
+    return state.t("Unexpected end of formula");
   }
 
   if (tok.type === "number" || tok.type === "string") {
@@ -300,7 +318,7 @@ function parsePrimary(state: ParseState, depth: number): string | null {
     const innerErr = parseExpression(state, depth + 1);
     if (innerErr) return innerErr;
     if (state.tokens[state.pos]?.type !== "rparen") {
-      return 'Expected closing ")"';
+      return state.t('Expected closing ")"');
     }
     state.pos += 1;
     return null;
@@ -317,7 +335,10 @@ function parsePrimary(state: ParseState, depth: number): string | null {
 
     state.pos += 1;
     if (state.tokens[state.pos]?.type !== "lparen") {
-      return `Unexpected identifier "${tok.value}" (use prop("${tok.value}") to reference a column)`;
+      return state.t(
+        'Unexpected identifier "{{ident}}" (use prop("{{ident}}") to reference a column)',
+        { ident: tok.value },
+      );
     }
     state.pos += 1; // consume '('
 
@@ -346,13 +367,13 @@ function parsePrimary(state: ParseState, depth: number): string | null {
     }
 
     if (state.tokens[state.pos]?.type !== "rparen") {
-      return `Expected closing ")" in ${tok.value}(...)`;
+      return state.t('Expected closing ")" in {{fn}}(...)', { fn: tok.value });
     }
     state.pos += 1;
 
     if (isPropFn) {
       if (argCount !== 1) {
-        return 'prop("...") requires exactly 1 property name argument';
+        return state.t('prop("...") requires exactly 1 property name argument');
       }
       if (firstStringArg !== null) {
         state.propNames.push(firstStringArg);
@@ -362,7 +383,7 @@ function parsePrimary(state: ParseState, depth: number): string | null {
     return null;
   }
 
-  return `Unexpected token "${tok.value}"`;
+  return state.t('Unexpected token "{{token}}"', { token: tok.value });
 }
 
 function extractFormulaPropReferences(expression: string): string[] {
@@ -373,6 +394,7 @@ function extractFormulaPropReferences(expression: string): string[] {
     pos: 0,
     nodeCount: 0,
     propNames: [],
+    t: defaultFormulaTranslate,
   };
   const err = parseExpression(state, 0);
   if (err || state.tokens[state.pos]?.type !== "eof") return [];
@@ -383,12 +405,13 @@ export function validateFormulaSyntax(
   expression: string,
   properties: IBaseProperty[],
   currentPropertyId?: string,
+  t: FormulaTranslateFn = defaultFormulaTranslate,
 ): FormulaValidationResult {
   if (expression.length > MAX_FORMULA_CHARS) {
     return {
       valid: false,
       code: "#SYNTAX!",
-      message: "Formula exceeds complexity limit",
+      message: t("Formula exceeds complexity limit"),
     };
   }
 
@@ -397,7 +420,7 @@ export function validateFormulaSyntax(
     return { valid: true, referencedPropertyIds: [] };
   }
 
-  const tokenized = tokenizeFormula(trimmed);
+  const tokenized = tokenizeFormula(trimmed, t);
   if (!Array.isArray(tokenized)) {
     return {
       valid: false,
@@ -411,6 +434,7 @@ export function validateFormulaSyntax(
     pos: 0,
     nodeCount: 0,
     propNames: [],
+    t,
   };
 
   const syntaxErr = parseExpression(state, 0);
@@ -426,7 +450,9 @@ export function validateFormulaSyntax(
     return {
       valid: false,
       code: "#SYNTAX!",
-      message: `Unexpected trailing token "${state.tokens[state.pos].value}"`,
+      message: t('Unexpected trailing token "{{token}}"', {
+        token: state.tokens[state.pos].value,
+      }),
     };
   }
 
@@ -441,7 +467,7 @@ export function validateFormulaSyntax(
       return {
         valid: false,
         code: "#REF!",
-        message: `Unknown property: ${name}`,
+        message: t("Unknown property: {{name}}", { name }),
       };
     }
     referencedIds.push(target.id);
@@ -476,7 +502,7 @@ export function validateFormulaSyntax(
       return {
         valid: false,
         code: "#CYCLE!",
-        message: "Circular reference detected",
+        message: t("Circular reference detected"),
       };
     }
   }

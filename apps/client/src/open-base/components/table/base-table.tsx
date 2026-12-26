@@ -191,8 +191,15 @@ export function BaseTable({
 
   const groupedBuckets = useMemo(() => {
     if (!groupByProperty) return null;
-    return buildRowGroups(rows, groupByProperty, members, serverGroups, true);
-  }, [groupByProperty, rows, members, serverGroups]);
+    return buildRowGroups(
+      rows,
+      groupByProperty,
+      members,
+      serverGroups,
+      true,
+      t,
+    );
+  }, [groupByProperty, rows, members, serverGroups, t]);
 
   const collapsedSet = useMemo(
     () => new Set(collapsedGroupKeys),

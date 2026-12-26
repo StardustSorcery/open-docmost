@@ -47,6 +47,7 @@ export function BaseColumnVisibilityMenu({
       position="bottom-start"
       width={280}
       withinPortal
+      hideDetached={false}
       shadow="md"
     >
       <Popover.Target>
