@@ -184,6 +184,18 @@ Every record in an Open Base can hold a full collaborative Docmost rich-text doc
 
 ---
 
+## 7. AI Assistant & MCP Integration
+
+When **Model Context Protocol (MCP)** is enabled for the workspace (**Settings > AI & MCP > MCP**), AI assistants such as Claude Code, claude.ai, Cursor, and ChatGPT can inspect and manage Open Base tables directly over `<APP_URL>/mcp`:
+
+- **Read & Query (`read` or `write` scope)**: `list_bases`, `get_base`, `query_base_rows`, `get_base_row` (including per-row rich-text Markdown bodies), and `export_base_csv`.
+- **Create & Update (`write` scope)**: `create_base` (including `embedInParent: true` for inline `/base` blocks), `convert_page_to_base`, `create_base_property`, `update_base_property`, `move_base_property`, `create_base_view`, `update_base_view`, `create_base_row`, `update_base_row` (accepting property names, choice option names, and rich-text row body Markdown), and `move_base_row`.
+- **Non-Destructive Safety**: Destructive delete operations (deleting rows, columns, or views) are intentionally omitted from MCP tools.
+
+See the [Open MCP Operational Guide](./guide-open-mcp.md) and [ADR-0003](../v1-4-0/adr-0003-open-mcp-base-integration.md) for setup and tool contracts.
+
+---
+
 ## 参考リンク (References)
 
 - **参考仕様（本家 Docmost Enterprise 版ドキュメント）**: [Docmost Bases Documentation (`https://docmost.com/docs/bases`)](https://docmost.com/docs/bases)

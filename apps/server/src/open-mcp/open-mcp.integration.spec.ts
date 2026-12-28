@@ -71,6 +71,10 @@ import {
   SIEM_TEST_THROTTLER,
   UNFURL_THROTTLER,
 } from '../integrations/throttle/throttler-names';
+import { OpenBaseExportService } from '../open-base/rows-export/services/open-base-export.service';
+import { OpenBaseRowsService } from '../open-base/rows-export/services/open-base-rows.service';
+import { OpenBaseSchemaService } from '../open-base/schema-views/services/open-base-schema.service';
+import { OpenBaseViewsService } from '../open-base/schema-views/services/open-base-views.service';
 import { OpenApiKeyRepo } from './api-key/repos/open-api-key.repo';
 import { OpenOAuthRepo } from './oauth/repos/open-oauth.repo';
 import { OpenMcpModule } from './open-mcp.module';
@@ -80,6 +84,15 @@ const USER_ID = '01950000-0000-7000-8000-000000000002';
 const SESSION_ID = '01950000-0000-7000-8000-000000000003';
 const SPACE_ID = '01950000-0000-7000-8000-000000000010';
 const CREATED_PAGE_ID = '01950000-0000-7000-8000-000000000020';
+const CREATED_BASE_ID = '01950000-0000-7000-8000-000000000100';
+const CREATED_BASE_VIEW_ID = '01950000-0000-7000-8000-000000000300';
+const CREATED_BASE_ROW_ID = '01950000-0000-7000-8000-000000000401';
+const CREATED_ROW_BODY_PAGE_ID = '01950000-0000-7000-8000-000000000450';
+const PROP_NAME_ID = 'prp01name000';
+const PROP_STATUS_ID = 'prp02status0';
+const OPT_TODO_ID = 'opt01todo000';
+const OPT_DOING_ID = 'opt02doing00';
+const OPT_DONE_ID = 'opt03done000';
 const APP_SECRET = 'integration-test-secret-key-0123456789abcdef';
 const BASE_URL = 'https://docs.example.com';
 
@@ -575,8 +588,13 @@ describe('OpenMcpModule End-to-End Fastify Protocol Integration', () => {
   let eventEmitter: EventEmitter2;
   let workspaceState: any;
   let userState: any;
-  let pageServiceMock: { create: jest.Mock };
+  let pageServiceMock: { create: jest.Mock; update: jest.Mock };
+  let pageRepoMock: { findById: jest.Mock };
   let searchServiceMock: { searchPage: jest.Mock };
+  let baseSchemaServiceMock: Record<string, jest.Mock>;
+  let baseViewsServiceMock: Record<string, jest.Mock>;
+  let baseRowsServiceMock: Record<string, jest.Mock>;
+  let baseExportServiceMock: Record<string, jest.Mock>;
   let inMemoryOAuthRepo: InMemoryOpenOAuthRepo;
 
   beforeEach(async () => {
@@ -622,6 +640,215 @@ describe('OpenMcpModule End-to-End Fastify Protocol Integration', () => {
         parentPageId: dto.parentPageId ?? null,
         updatedAt: new Date('2026-12-03T10:00:00.000Z'),
       })),
+      update: jest.fn().mockImplementation(async (page, dto) => ({
+        ...page,
+        title: dto.title ?? page.title,
+        updatedAt: new Date('2026-12-03T11:00:00.000Z'),
+      })),
+    };
+
+    pageRepoMock = {
+      findById: jest.fn().mockImplementation(async (id: string) => {
+        if (id === CREATED_ROW_BODY_PAGE_ID) {
+          return {
+            id: CREATED_ROW_BODY_PAGE_ID,
+            slugId: 'rowbody01',
+            title: 'Implement Open MCP Base',
+            spaceId: SPACE_ID,
+            workspaceId: WORKSPACE_ID,
+            parentPageId: CREATED_BASE_ID,
+            isBase: false,
+            deletedAt: null,
+          };
+        }
+        return undefined;
+      }),
+    };
+
+    const sampleProperties = [
+      {
+        id: PROP_NAME_ID,
+        pageId: CREATED_BASE_ID,
+        name: 'Name',
+        type: 'text',
+        position: 'a0',
+        typeOptions: null,
+        isPrimary: true,
+        schemaVersion: 1,
+        workspaceId: WORKSPACE_ID,
+        createdAt: '2026-12-03T10:00:00.000Z',
+        updatedAt: '2026-12-03T10:00:00.000Z',
+      },
+      {
+        id: PROP_STATUS_ID,
+        pageId: CREATED_BASE_ID,
+        name: 'Status',
+        type: 'status',
+        position: 'a1',
+        typeOptions: {
+          options: [
+            { id: OPT_TODO_ID, name: 'Not started', color: 'gray' },
+            { id: OPT_DOING_ID, name: 'In progress', color: 'blue' },
+            { id: OPT_DONE_ID, name: 'Done', color: 'green' },
+          ],
+          groups: [
+            { key: 'todo', name: 'To-do', optionIds: [OPT_TODO_ID] },
+            {
+              key: 'in_progress',
+              name: 'In progress',
+              optionIds: [OPT_DOING_ID],
+            },
+            { key: 'complete', name: 'Complete', optionIds: [OPT_DONE_ID] },
+          ],
+          defaultOptionId: OPT_TODO_ID,
+        },
+        isPrimary: false,
+        schemaVersion: 1,
+        workspaceId: WORKSPACE_ID,
+        createdAt: '2026-12-03T10:00:00.000Z',
+        updatedAt: '2026-12-03T10:00:00.000Z',
+      },
+    ];
+
+    const sampleViews = [
+      {
+        id: CREATED_BASE_VIEW_ID,
+        pageId: CREATED_BASE_ID,
+        name: 'Table',
+        type: 'table',
+        position: 'a0',
+        config: {},
+        workspaceId: WORKSPACE_ID,
+        creatorId: USER_ID,
+        createdAt: '2026-12-03T10:00:00.000Z',
+        updatedAt: '2026-12-03T10:00:00.000Z',
+      },
+    ];
+
+    const inMemoryBaseRows: any[] = [];
+
+    baseSchemaServiceMock = {
+      createBase: jest.fn().mockImplementation(async (_user, _ws, dto) => ({
+        id: CREATED_BASE_ID,
+        slugId: 'baseint01',
+        spaceId: dto.spaceId ?? SPACE_ID,
+        parentPageId: dto.parentPageId ?? null,
+        title: dto.title ?? 'Release Roadmap',
+        icon: dto.icon ?? '🗂️',
+        isBase: true,
+        baseSchemaVersion: 1,
+        defaultViewId: CREATED_BASE_VIEW_ID,
+        properties: sampleProperties,
+        views: sampleViews,
+      })),
+      getBaseInfo: jest.fn().mockResolvedValue({
+        page: {
+          id: CREATED_BASE_ID,
+          slugId: 'baseint01',
+          title: 'Release Roadmap',
+          icon: '🗂️',
+          spaceId: SPACE_ID,
+          spaceSlug: 'eng',
+          parentPageId: null,
+          isBase: true,
+          baseSchemaVersion: 1,
+          createdAt: '2026-12-03T10:00:00.000Z',
+          updatedAt: '2026-12-03T10:00:00.000Z',
+        },
+        permissions: { canView: true, canEdit: true, hasRestriction: false },
+        properties: sampleProperties,
+        views: sampleViews,
+        members: [
+          {
+            id: USER_ID,
+            name: 'Ada Lovelace',
+            avatarUrl: null,
+            email: 'ada@example.com',
+          },
+        ],
+        pages: [],
+      }),
+      convertPageToBase: jest.fn(),
+      createProperty: jest.fn(),
+      updateProperty: jest.fn(),
+      moveProperty: jest.fn(),
+    };
+
+    baseViewsServiceMock = {
+      createView: jest.fn(),
+      updateView: jest.fn(),
+    };
+
+    baseRowsServiceMock = {
+      createRow: jest.fn().mockImplementation(async (dto) => {
+        const row = {
+          id: CREATED_BASE_ROW_ID,
+          pageId: dto.pageId,
+          cells: { ...(dto.cells ?? {}) },
+          computedCells: {},
+          position: 'a0',
+          creatorId: USER_ID,
+          lastUpdatedById: USER_ID,
+          creator: { id: USER_ID, name: 'Ada Lovelace', avatarUrl: null },
+          lastUpdatedBy: { id: USER_ID, name: 'Ada Lovelace', avatarUrl: null },
+          bodyPage: null,
+          workspaceId: WORKSPACE_ID,
+          createdAt: '2026-12-03T10:05:00.000Z',
+          updatedAt: '2026-12-03T10:05:00.000Z',
+        };
+        inMemoryBaseRows.push(row);
+        return { row };
+      }),
+      ensureRowPage: jest.fn().mockImplementation(async (dto) => {
+        const row =
+          inMemoryBaseRows.find((r) => r.id === dto.rowId) ??
+          inMemoryBaseRows[0];
+        if (row) {
+          row.bodyPage = {
+            id: CREATED_ROW_BODY_PAGE_ID,
+            slugId: 'rowbody01',
+            hasContent: true,
+          };
+        }
+        return {
+          page: {
+            id: CREATED_ROW_BODY_PAGE_ID,
+            slugId: 'rowbody01',
+            title: 'Implement Open MCP Base',
+            icon: null,
+            spaceId: SPACE_ID,
+            spaceSlug: 'eng',
+            hasContent: false,
+            content: null,
+          },
+          row,
+          created: true,
+        };
+      }),
+      queryRows: jest.fn().mockImplementation(async () => ({
+        rows: [...inMemoryBaseRows],
+        totalCount: inMemoryBaseRows.length,
+        limit: 50,
+        offset: 0,
+        hasMore: false,
+        nextOffset: null,
+      })),
+      updateCells: jest.fn(),
+      moveRow: jest.fn(),
+      getRowPageContent: jest.fn().mockResolvedValue({ page: null }),
+      findRowByBodyPage: jest.fn().mockResolvedValue({ found: false }),
+    };
+
+    baseExportServiceMock = {
+      exportCsv: jest.fn().mockResolvedValue({
+        page: {
+          id: CREATED_BASE_ID,
+          spaceId: SPACE_ID,
+          title: 'Release Roadmap',
+        },
+        fileName: 'Release Roadmap.csv',
+        csv: 'Name,Status\r\nImplement Open MCP Base,In progress',
+      }),
     };
 
     searchServiceMock = {
@@ -752,19 +979,49 @@ describe('OpenMcpModule End-to-End Fastify Protocol Integration', () => {
           },
         },
         { provide: SpaceRepo, useValue: {} },
-        { provide: PageRepo, useValue: {} },
-        { provide: PagePermissionRepo, useValue: {} },
+        { provide: PageRepo, useValue: pageRepoMock },
+        {
+          provide: PagePermissionRepo,
+          useValue: {
+            filterAccessiblePageIds: jest
+              .fn()
+              .mockImplementation(async ({ pageIds }: any) => pageIds),
+          },
+        },
         {
           provide: PageAccessService,
           useValue: {
             validateCanView: jest.fn().mockResolvedValue(undefined),
+            validateCanViewWithPermissions: jest
+              .fn()
+              .mockResolvedValue({ canEdit: true, hasRestriction: false }),
             validateCanEdit: jest.fn().mockResolvedValue(undefined),
           },
         },
         { provide: CommentRepo, useValue: {} },
+        { provide: OpenBaseSchemaService, useValue: baseSchemaServiceMock },
+        { provide: OpenBaseViewsService, useValue: baseViewsServiceMock },
+        { provide: OpenBaseRowsService, useValue: baseRowsServiceMock },
+        { provide: OpenBaseExportService, useValue: baseExportServiceMock },
         {
           provide: KYSELY_MODULE_CONNECTION_TOKEN(),
-          useValue: {},
+          useFactory: () => {
+            const qb: any = {
+              innerJoin: jest.fn().mockReturnThis(),
+              leftJoin: jest.fn().mockReturnThis(),
+              select: jest.fn().mockReturnThis(),
+              selectAll: jest.fn().mockReturnThis(),
+              where: jest.fn().mockReturnThis(),
+              orderBy: jest.fn().mockReturnThis(),
+              limit: jest.fn().mockReturnThis(),
+              offset: jest.fn().mockReturnThis(),
+              execute: jest.fn().mockResolvedValue([]),
+              executeTakeFirst: jest.fn().mockResolvedValue(undefined),
+            };
+            return {
+              selectFrom: jest.fn().mockReturnValue(qb),
+            };
+          },
         },
       ],
       exports: [
@@ -781,6 +1038,10 @@ describe('OpenMcpModule End-to-End Fastify Protocol Integration', () => {
         PagePermissionRepo,
         PageAccessService,
         CommentRepo,
+        OpenBaseSchemaService,
+        OpenBaseViewsService,
+        OpenBaseRowsService,
+        OpenBaseExportService,
         KYSELY_MODULE_CONNECTION_TOKEN(),
       ],
     })
@@ -954,7 +1215,7 @@ describe('OpenMcpModule End-to-End Fastify Protocol Integration', () => {
       version: '0.97.0',
     });
 
-    // 4. MCP tools/list returns all 20 tools
+    // 4. MCP tools/list returns all 35 tools (20 core + 15 Base)
     const listToolsRes = await app.inject({
       method: 'POST',
       url: '/mcp',
@@ -971,7 +1232,7 @@ describe('OpenMcpModule End-to-End Fastify Protocol Integration', () => {
     });
     expect(listToolsRes.statusCode).toBe(200);
     const tools = listToolsRes.json().result.tools;
-    expect(tools).toHaveLength(20);
+    expect(tools).toHaveLength(35);
 
     // 5. MCP tools/call get_current_user
     const currentUserRes = await app.inject({
@@ -1578,7 +1839,7 @@ describe('OpenMcpModule End-to-End Fastify Protocol Integration', () => {
       },
     });
     expect(toolsList2026Res.statusCode).toBe(200);
-    expect(toolsList2026Res.json().result.tools).toHaveLength(20);
+    expect(toolsList2026Res.json().result.tools).toHaveLength(35);
 
     const call2026Res = await app.inject({
       method: 'POST',
@@ -1725,5 +1986,327 @@ describe('OpenMcpModule End-to-End Fastify Protocol Integration', () => {
     });
     expect(confUnauthedRefreshRes.statusCode).toBe(401);
     expect(confUnauthedRefreshRes.json().error).toBe('invalid_client');
+  });
+
+  it('Flow D: Streamable HTTP /mcp Base end-to-end lifecycle (create_base -> get_base -> create_base_row with name/option resolution & Markdown body -> query_base_rows -> export_base_csv -> read-only OAuth insufficient_scope rejection)', async () => {
+    const sessionJwt = await tokenService.generateAccessToken(
+      userState,
+      SESSION_ID,
+    );
+
+    // 1. Create Personal API key for full read+write MCP calls
+    const createKeyRes = await app.inject({
+      method: 'POST',
+      url: '/api/api-keys/create',
+      headers: { cookie: `authToken=${sessionJwt}` },
+      payload: { name: 'Base MCP Agent' },
+    });
+    expect(createKeyRes.statusCode).toBe(200);
+    const apiKeyToken: string = createKeyRes.json().data.token;
+
+    // 2. Verify tools/list over /mcp exposes all 35 tools and zero delete_* tools
+    const listRes = await app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: {
+        ...MCP_HEADERS,
+        authorization: `Bearer ${apiKeyToken}`,
+      },
+      payload: {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/list',
+        params: {},
+      },
+    });
+    expect(listRes.statusCode).toBe(200);
+    const listedTools = listRes.json().result.tools;
+    expect(listedTools).toHaveLength(35);
+    const toolNames = listedTools.map((t: any) => t.name);
+    expect(toolNames).toEqual(
+      expect.arrayContaining([
+        'list_bases',
+        'get_base',
+        'query_base_rows',
+        'get_base_row',
+        'export_base_csv',
+        'create_base',
+        'create_base_row',
+        'update_base_row',
+      ]),
+    );
+    expect(
+      toolNames.filter((n: string) => n.startsWith('delete_')),
+    ).toHaveLength(0);
+
+    // 3. Create Base over /mcp
+    const createBaseRes = await app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: {
+        ...MCP_HEADERS,
+        authorization: `Bearer ${apiKeyToken}`,
+      },
+      payload: {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'create_base',
+          arguments: {
+            spaceId: SPACE_ID,
+            title: 'Release Roadmap',
+            icon: '🗂️',
+            template: 'table',
+          },
+        },
+      },
+    });
+    expect(createBaseRes.statusCode).toBe(200);
+    const createBaseResult = createBaseRes.json().result;
+    expect(createBaseResult.isError).toBeFalsy();
+    expect(createBaseResult.content[0].text).toContain('# Base Created');
+    expect(createBaseResult.content[0].text).toContain(CREATED_BASE_ID);
+    expect(baseSchemaServiceMock.createBase).toHaveBeenCalledTimes(1);
+
+    // 4. Inspect Base schema & views via get_base
+    const getBaseRes = await app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: {
+        ...MCP_HEADERS,
+        authorization: `Bearer ${apiKeyToken}`,
+      },
+      payload: {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'get_base',
+          arguments: { pageId: CREATED_BASE_ID },
+        },
+      },
+    });
+    expect(getBaseRes.statusCode).toBe(200);
+    const getBaseResult = getBaseRes.json().result;
+    expect(getBaseResult.isError).toBeFalsy();
+    expect(getBaseResult.content[0].text).toContain('# Release Roadmap');
+    expect(getBaseResult.content[0].text).toContain(PROP_STATUS_ID);
+    expect(getBaseResult.content[0].text).toContain('In progress');
+
+    // 5. Create row using human-readable property names & status option name + Markdown row body
+    const createRowRes = await app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: {
+        ...MCP_HEADERS,
+        authorization: `Bearer ${apiKeyToken}`,
+      },
+      payload: {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'create_base_row',
+          arguments: {
+            pageId: CREATED_BASE_ID,
+            cells: {
+              name: 'Implement Open MCP Base',
+              status: 'in progress',
+            },
+            content:
+              '## Rollout Plan\n\nShip all 15 non-destructive Base tools.',
+          },
+        },
+      },
+    });
+    expect(createRowRes.statusCode).toBe(200);
+    const createRowResult = createRowRes.json().result;
+    expect(createRowResult.isError).toBeFalsy();
+    expect(createRowResult.content[0].text).toContain('# Base Row Created');
+    expect(createRowResult.content[0].text).toContain(CREATED_BASE_ROW_ID);
+    expect(baseRowsServiceMock.createRow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pageId: CREATED_BASE_ID,
+        cells: {
+          [PROP_NAME_ID]: 'Implement Open MCP Base',
+          [PROP_STATUS_ID]: OPT_DOING_ID,
+        },
+      }),
+      expect.objectContaining({ id: WORKSPACE_ID }),
+      expect.objectContaining({ id: USER_ID }),
+    );
+    expect(baseRowsServiceMock.ensureRowPage).toHaveBeenCalledTimes(1);
+    expect(pageServiceMock.update).toHaveBeenCalledTimes(1);
+
+    // 6. Query Base rows over /mcp resolving property name & option name in filter
+    const queryRowsRes = await app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: {
+        ...MCP_HEADERS,
+        authorization: `Bearer ${apiKeyToken}`,
+      },
+      payload: {
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: {
+          name: 'query_base_rows',
+          arguments: {
+            pageId: CREATED_BASE_ID,
+            filters: [
+              {
+                propertyId: 'Status',
+                operator: 'eq',
+                value: 'In progress',
+              },
+            ],
+          },
+        },
+      },
+    });
+    expect(queryRowsRes.statusCode).toBe(200);
+    const queryRowsResult = queryRowsRes.json().result;
+    expect(queryRowsResult.isError).toBeFalsy();
+    expect(queryRowsResult.content[0].text).toContain(
+      'Implement Open MCP Base',
+    );
+    expect(queryRowsResult.content[0].text).toContain('In progress');
+
+    // 7. Export CSV over /mcp
+    const exportCsvRes = await app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: {
+        ...MCP_HEADERS,
+        authorization: `Bearer ${apiKeyToken}`,
+      },
+      payload: {
+        jsonrpc: '2.0',
+        id: 6,
+        method: 'tools/call',
+        params: {
+          name: 'export_base_csv',
+          arguments: {
+            pageId: CREATED_BASE_ID,
+            visiblePropertyIds: ['Name', 'Status'],
+          },
+        },
+      },
+    });
+    expect(exportCsvRes.statusCode).toBe(200);
+    const exportCsvResult = exportCsvRes.json().result;
+    expect(exportCsvResult.isError).toBeFalsy();
+    expect(exportCsvResult.content[0].text).toContain('```csv');
+    expect(exportCsvResult.content[0].text).toContain(
+      'Implement Open MCP Base,In progress',
+    );
+
+    // 8. Issue a read-only OAuth 2.1 access token and verify Base read tools work while create_base_row is blocked with insufficient_scope
+    const redirectUri = 'http://127.0.0.1:54325/oauth/callback';
+    const dcrRes = await app.inject({
+      method: 'POST',
+      url: '/api/oauth/register',
+      payload: {
+        client_name: 'Read-Only Base Reader',
+        redirect_uris: [redirectUri],
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        token_endpoint_auth_method: 'none',
+      },
+    });
+    expect(dcrRes.statusCode).toBe(201);
+    const clientId: string = dcrRes.json().client_id;
+
+    const pkce = generatePkcePair();
+    const approveRes = await app.inject({
+      method: 'POST',
+      url: '/api/oauth/authorize',
+      headers: { cookie: `authToken=${sessionJwt}` },
+      payload: {
+        response_type: 'code',
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        code_challenge: pkce.codeChallenge,
+        code_challenge_method: 'S256',
+        approved: true,
+        approvedScopes: ['read'],
+      },
+    });
+    expect(approveRes.statusCode).toBe(200);
+    const authCode = new URL(
+      approveRes.json().data.redirectUrl,
+    ).searchParams.get('code')!;
+
+    const tokenRes = await app.inject({
+      method: 'POST',
+      url: '/api/oauth/token',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      payload: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: clientId,
+        code: authCode,
+        redirect_uri: redirectUri,
+        code_verifier: pkce.codeVerifier,
+      }).toString(),
+    });
+    expect(tokenRes.statusCode).toBe(200);
+    const readOnlyToken: string = tokenRes.json().access_token;
+
+    // Read-only OAuth token succeeds on get_base
+    const readOnlyGetBaseRes = await app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: {
+        ...MCP_HEADERS,
+        authorization: `Bearer ${readOnlyToken}`,
+      },
+      payload: {
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'tools/call',
+        params: {
+          name: 'get_base',
+          arguments: { pageId: CREATED_BASE_ID },
+        },
+      },
+    });
+    expect(readOnlyGetBaseRes.statusCode).toBe(200);
+    expect(readOnlyGetBaseRes.json().result.isError).toBeFalsy();
+
+    // Read-only OAuth token is blocked on create_base_row with insufficient_scope
+    baseRowsServiceMock.createRow.mockClear();
+    const blockedCreateRowRes = await app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: {
+        ...MCP_HEADERS,
+        authorization: `Bearer ${readOnlyToken}`,
+      },
+      payload: {
+        jsonrpc: '2.0',
+        id: 8,
+        method: 'tools/call',
+        params: {
+          name: 'create_base_row',
+          arguments: {
+            pageId: CREATED_BASE_ID,
+            cells: { Name: 'Unauthorized Row' },
+          },
+        },
+      },
+    });
+    expect(blockedCreateRowRes.statusCode).toBe(200);
+    expect(blockedCreateRowRes.json().result).toEqual({
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: "Error (insufficient_scope): Tool 'create_base_row' requires the 'write' scope, but this connection is authorized in read-only mode.",
+        },
+      ],
+    });
+    expect(baseRowsServiceMock.createRow).not.toHaveBeenCalled();
   });
 });

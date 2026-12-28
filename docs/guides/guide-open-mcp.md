@@ -14,8 +14,8 @@ tags:
 
 This guide explains how workspace administrators and members configure and connect AI assistants to a self-hosted `open-docmost` instance using the built-in **Model Context Protocol (MCP)** Streamable HTTP server (`/mcp`), **OAuth 2.1 (PKCE + Dynamic Client Registration)**, and **Personal API Keys**.
 
-- **Architecture Decision Record**: [ADR-0001: Clean-Room Open MCP Architecture](../v1-1-0/adr-0001-open-mcp-architecture.md)
-- **Technical Specification**: [Open MCP, OAuth 2.1, and Personal API Keys Specification](../v1-1-0/spec-open-mcp.md)
+- **Architecture Decision Record**: [ADR-0001: Clean-Room Open MCP Architecture](../v1-1-0/adr-0001-open-mcp-architecture.md) & [ADR-0003: Open MCP Integration for Open Base](../v1-4-0/adr-0003-open-mcp-base-integration.md)
+- **Technical Specification**: [Open MCP Specification](../v1-1-0/spec-open-mcp.md) & [Open MCP Base Integration Specification](../v1-4-0/spec-open-mcp-base.md)
 
 ---
 
@@ -38,7 +38,7 @@ flowchart LR
   end
 
   subgraph Docmost["open-docmost Server"]
-    MCP["POST /mcp\n(20 Non-Destructive Tools)"]
+    MCP["POST /mcp\n(35 Non-Destructive Tools)"]
     REST["REST /api/*\n(@OAuthScope & Bearer Auth)"]
     CASL["Workspace & Space CASL\n+ Page Permissions"]
   end
@@ -61,7 +61,7 @@ Key security guarantees:
 - **Disabled by Default**: `/mcp` returns `403 Forbidden` (`mcp_disabled`) until a workspace owner or admin explicitly enables MCP.
 - **Bearer-Only Isolation**: `/mcp` ignores browser session cookies (`authToken`) to prevent cross-origin CSRF tool execution.
 - **User-Scoped Permissions**: Every tool call enforces the authenticated user's exact Workspace CASL role, Space membership role, and page-level access restrictions.
-- **Non-Destructive Tool Surface**: All 20 tools are read or non-destructive write operations — no page, space, comment, or attachment deletion tools are exposed.
+- **Non-Destructive Tool Surface**: All 35 tools (20 core workspace/space/page/comment/attachment tools + 15 Open Base database tools) are read or non-destructive write operations — no page, space, comment, attachment, Base row, Base property, or Base view deletion tools are exposed.
 
 ---
 
@@ -105,7 +105,7 @@ When connecting via OAuth 2.1, MCP clients automatically discover `/.well-known/
 
 On the **OAuth Consent** screen:
 - Keep both **Read** and **Write** checked for full assistant collaboration, **or**
-- Uncheck **Write** to grant **read-only mode** (`scope: "read"`), blocking all 10 mutation tools with an `insufficient_scope` tool error.
+- Uncheck **Write** to grant **read-only mode** (`scope: "read"`), blocking all 20 mutation tools with an `insufficient_scope` tool error.
 
 #### Claude Code (CLI)
 
@@ -186,18 +186,20 @@ claude mcp add --transport http docmost https://docs.example.com/mcp \
 
 ---
 
-## 5. Available MCP Tools (20 Tools)
+## 5. Available MCP Tools (35 Tools)
 
-### 5.1 Read Tools (10 Tools — Require `read` or `write` Scope)
+### 5.1 Read Tools (15 Tools — Require `read` or `write` Scope)
 
 All Read tools carry MCP annotations `{ readOnlyHint: true, destructiveHint: false, openWorldHint: false }`.
 
+#### Pages, Spaces, Comments, Attachments & Workspace (10 Tools)
+
 | Tool Name | Description | Key Parameters |
 |---|---|---|
-| `search_pages` | Full-text keyword search across accessible spaces or a single space | `query`, `spaceId?`, `titleOnly?`, `limit?` |
-| `get_page` | Retrieve full Markdown content and metadata of a page | `pageId` (UUID or `slugId`) |
-| `list_pages` | List recently updated pages within a space | `spaceId`, `limit?`, `cursor?` |
-| `list_child_pages` | List direct child subpages in sidebar order | `parentPageId`, `limit?`, `cursor?` |
+| `search_pages` | Full-text keyword search across accessible spaces or a single space (marks Base entries) | `query`, `spaceId?`, `titleOnly?`, `limit?` |
+| `get_page` | Retrieve full Markdown content and metadata of a page (or Base overview / inline Base embeds / row properties) | `pageId` (UUID or `slugId`) |
+| `list_pages` | List recently updated pages and Bases within a space | `spaceId`, `limit?`, `cursor?` |
+| `list_child_pages` | List direct child subpages and child/inline Bases in sidebar order | `parentPageId`, `limit?`, `cursor?` |
 | `get_space` | Get space details, visibility, member count, and your role | `spaceId` (UUID or `slug`) |
 | `list_spaces` | List all spaces accessible to the current user | `query?`, `limit?`, `cursor?` |
 | `get_comments` | List page comments rendered as Markdown | `pageId`, `limit?`, `cursor?` |
@@ -205,22 +207,49 @@ All Read tools carry MCP annotations `{ readOnlyHint: true, destructiveHint: fal
 | `list_workspace_members` | List workspace members (name, email, role, active status) | `query?`, `limit?`, `cursor?` |
 | `get_current_user` | Inspect the authenticated user, workspace URL, auth type, and granted scopes | *(none)* |
 
-### 5.2 Write Tools (10 Tools — Require `write` Scope)
+#### Open Base / Database Tables (5 Tools)
+
+| Tool Name | Description | Key Parameters |
+|---|---|---|
+| `list_bases` | List standalone and child/inline Bases across accessible spaces or a single space | `spaceId?`, `query?`, `includeInline?`, `limit?` |
+| `get_base` | Get a Base's metadata, property schema (options, status groups, formulas, relations), and saved views | `pageId` (UUID or `slugId`) |
+| `query_base_rows` | Filter, sort, group, search, and paginate Base rows with evaluated formulas and row body indicators | `pageId`, `viewId?`, `filters?`, `filterConjunction?`, `sorts?`, `groupByPropertyId?`, `search?`, `limit?`, `offset?` |
+| `get_base_row` | Get a single Base row's typed/computed properties and its linked rich-text row body in Markdown | `pageId`, `rowId` |
+| `export_base_csv` | Export Base rows as RFC 4180 CSV honoring view, filters, sorts, search, and visible columns | `pageId`, `viewId?`, `filters?`, `sorts?`, `search?`, `visiblePropertyIds?` |
+
+### 5.2 Write Tools (20 Tools — Require `write` Scope)
 
 All Write tools carry MCP annotations `{ readOnlyHint: false, destructiveHint: false, openWorldHint: false }`.
+
+#### Pages, Spaces & Comments (10 Tools)
 
 | Tool Name | Description | Key Parameters |
 |---|---|---|
 | `create_page` | Create a new page in a space from Markdown content | `spaceId`, `title?`, `content?`, `parentPageId?`, `icon?` |
 | `update_page` | Update a page's title, icon, or Markdown body (`replace`, `append`, `prepend`) | `pageId`, `title?`, `content?`, `operation?`, `icon?` |
-| `duplicate_page` | Duplicate a page and its accessible subpages within the same space | `pageId` |
-| `copy_page_to_space` | Copy a page and its accessible subpages to another space | `pageId`, `targetSpaceId` |
-| `move_page` | Reorder or reparent a page within its current space | `pageId`, `parentPageId?`, `position?`, `afterPageId?` |
-| `move_page_to_space` | Move a page and its subpages into a different space | `pageId`, `targetSpaceId` |
+| `duplicate_page` | Duplicate a document page and its accessible subpages within the same space | `pageId` |
+| `copy_page_to_space` | Copy a document page and its accessible subpages to another space | `pageId`, `targetSpaceId` |
+| `move_page` | Reorder or reparent a page or Base within its current space | `pageId`, `parentPageId?`, `position?`, `afterPageId?` |
+| `move_page_to_space` | Move a page or Base and its subpages into a different space | `pageId`, `targetSpaceId` |
 | `create_space` | Create a new space (requires workspace space management permission) | `name`, `slug?`, `description?` |
 | `update_space` | Update an existing space's name, slug, or description (requires space admin) | `spaceId`, `name?`, `slug?`, `description?` |
 | `create_comment` | Post a Markdown comment or reply on a page | `pageId`, `content`, `parentCommentId?`, `selection?` |
 | `update_comment` | Edit an existing comment authored by the current user | `commentId`, `content` |
+
+#### Open Base / Database Tables (10 Tools)
+
+| Tool Name | Description | Key Parameters |
+|---|---|---|
+| `create_base` | Create a standalone, child, or inline-embedded (`embedInParent`) Base (`table` or `kanban` template) | `spaceId?`, `parentPageId?`, `title?`, `icon?`, `template?`, `embedInParent?` |
+| `convert_page_to_base` | Convert an existing empty page into a Base (`table` or `kanban`) | `pageId`, `template?` |
+| `create_base_property` | Add a typed column (`text`, `number`, `select`, `status`, `date`, `formula`, `relation`, etc.) | `pageId`, `type`, `name?`, `typeOptions?`, `afterPropertyId?`, `beforePropertyId?` |
+| `update_base_property` | Rename a column, update options/formula/format, or change column type with safe cell coercion | `pageId`, `propertyId` (ID or name), `name?`, `type?`, `typeOptions?` |
+| `move_base_property` | Reorder a column in the Base schema (and optional view `columnOrder`) | `pageId`, `propertyId`, `afterPropertyId?`, `beforePropertyId?`, `viewId?` |
+| `create_base_view` | Create a saved `table` or `board` (Kanban) view with filters, sorts, and grouping | `pageId`, `name?`, `type?`, `config?`, `afterViewId?` |
+| `update_base_view` | Update a saved view's name, type, filters/sorts/grouping/column order, or tab position | `pageId`, `viewId`, `name?`, `type?`, `config?`, `afterViewId?`, `beforeViewId?` |
+| `create_base_row` | Insert a row using property IDs or names (and option names) + optional Markdown row body `content` | `pageId`, `cells?`, `content?`, `afterRowId?`, `beforeRowId?` |
+| `update_base_row` | Patch row cell values (`null` clears a cell) and/or create or update its Markdown row body (`replace`, `append`, `prepend`) | `pageId`, `rowId`, `cells?`, `content?`, `operation?` |
+| `move_base_row` | Reorder a row or move a Kanban card across groups via `groupPatch` | `pageId`, `rowId`, `afterRowId?`, `beforeRowId?`, `groupPatch?` |
 
 ---
 
