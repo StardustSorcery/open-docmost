@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { markdownToHtml } from '@docmost/editor-ext';
@@ -20,16 +21,12 @@ import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { generateJitteredKeyBetween } from 'fractional-indexing-jittered';
 import { sql } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
-import {
-  htmlToJson,
-  jsonToMarkdown,
-} from '../../../collaboration/collaboration.util';
+import { htmlToJson } from '../../../collaboration/collaboration.util';
 import { AuditEvent, AuditResource } from '../../../common/events/audit-events';
 import {
   generateRandomSuffixNumbers,
   removeAccent,
 } from '../../../common/helpers';
-import { getProsemirrorContent } from '../../../common/helpers/prosemirror/utils';
 import { AttachmentType } from '../../../core/attachment/attachment.constants';
 import SpaceAbilityFactory from '../../../core/casl/abilities/space-ability.factory';
 import WorkspaceAbilityFactory from '../../../core/casl/abilities/workspace-ability.factory';
@@ -66,6 +63,11 @@ import {
   McpToolName,
   OPEN_MCP_TOOL_DEFINITION_MAP,
 } from '../tools/open-mcp-tools.schemas';
+import {
+  isBaseMcpToolName,
+  OpenMcpBaseToolsService,
+  renderProsemirrorToMarkdownWithBaseEmbeds,
+} from './open-mcp-base-tools.service';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const tsquery = require('pg-tsquery')();
@@ -92,6 +94,7 @@ export class OpenMcpToolsService {
     private readonly workspaceAbility: WorkspaceAbilityFactory,
     private readonly domainService: DomainService,
     @Inject(AUDIT_SERVICE) private readonly auditService: IAuditService,
+    @Optional() private readonly baseToolsService?: OpenMcpBaseToolsService,
   ) {}
 
   async executeTool(
@@ -156,6 +159,13 @@ export class OpenMcpToolsService {
     args: Record<string, any>,
     authContext: McpAuthContext,
   ): Promise<string> {
+    if (isBaseMcpToolName(toolName)) {
+      if (!this.baseToolsService) {
+        throw new BadRequestException('Open Base module is not available');
+      }
+      return this.baseToolsService.executeBaseTool(toolName, args, authContext);
+    }
+
     switch (toolName) {
       case 'search_pages':
         return this.searchPages(args, authContext);
@@ -231,6 +241,29 @@ export class OpenMcpToolsService {
       return `No pages found matching "${query}".`;
     }
 
+    const idsMissingIsBase = (items as any[])
+      .filter(
+        (it) => typeof it.isBase !== 'boolean' && typeof it.id === 'string',
+      )
+      .map((it) => it.id as string);
+
+    const isBaseByPageId = new Map<string, boolean>();
+    if (idsMissingIsBase.length > 0) {
+      const baseFlagRows = await this.db
+        .selectFrom('pages')
+        .select(['id', 'isBase'])
+        .where('id', 'in', idsMissingIsBase)
+        .execute();
+      for (const row of baseFlagRows as Array<{
+        id: string;
+        isBase?: boolean;
+      }>) {
+        if (row && typeof row.id === 'string') {
+          isBaseByPageId.set(row.id, Boolean(row.isBase));
+        }
+      }
+    }
+
     const baseUrl = this.getBaseUrl(authContext);
     const lines: string[] = [
       `# Search Results for "${query}" (${items.length} found)`,
@@ -243,9 +276,17 @@ export class OpenMcpToolsService {
       const resolvedSpaceId = item.space?.id ?? spaceId ?? 'unknown';
       const pageUrl = this.buildPageUrl(baseUrl, item, spaceSlug);
       const snippet = this.formatSearchHighlight(item.highlight);
+      const isBase =
+        typeof item.isBase === 'boolean'
+          ? item.isBase
+          : Boolean(isBaseByPageId.get(item.id));
 
       lines.push(`### ${item.title || 'Untitled'}`);
       lines.push(`- **Page ID**: \`${item.id}\` (Slug ID: \`${item.slugId}\`)`);
+      if (isBase) {
+        lines.push('- **Type**: Base');
+        lines.push('- **Is Base**: true');
+      }
       lines.push(`- **Space**: ${spaceName} (\`${resolvedSpaceId}\`)`);
       lines.push(`- **URL**: ${pageUrl}`);
       lines.push(`- **Updated**: ${this.toIsoString(item.updatedAt)}`);
@@ -280,25 +321,80 @@ export class OpenMcpToolsService {
     const baseUrl = this.getBaseUrl(authContext);
     const spaceObj = (page as any).space;
     const pageUrl = this.buildPageUrl(baseUrl, page, spaceObj?.slug);
-    const markdownBody = this.renderProsemirrorToMarkdown(page.content);
 
-    return [
+    if ((page as any).isBase) {
+      const overview =
+        (await this.baseToolsService?.renderBasePageOverview(
+          page.id,
+          authContext,
+        )) ??
+        '_Base page (use get_base and query_base_rows to inspect schema and rows)._';
+
+      return [
+        `# ${page.title || 'Untitled'}`,
+        '',
+        `- **Page ID**: \`${page.id}\``,
+        `- **Slug ID**: \`${page.slugId}\``,
+        '- **Type**: Base',
+        '- **Is Base**: true',
+        `- **Space**: ${spaceObj?.name || 'Unknown'} (\`${page.spaceId}\`)`,
+        `- **Parent Page ID**: \`${page.parentPageId ?? 'none'}\``,
+        `- **URL**: ${pageUrl}`,
+        `- **Can Edit**: ${canEdit}`,
+        `- **Updated At**: ${this.toIsoString(page.updatedAt)}`,
+        '',
+        '---',
+        '',
+        overview,
+      ]
+        .join('\n')
+        .trimEnd();
+    }
+
+    const { markdown: markdownBody, embeddedBaseIds } =
+      renderProsemirrorToMarkdownWithBaseEmbeds(page.content);
+    const rowContext =
+      page.parentPageId && this.baseToolsService
+        ? await this.baseToolsService.tryRenderLinkedRowContext(
+            page.id,
+            authContext,
+          )
+        : null;
+
+    const lines: string[] = [
       `# ${page.title || 'Untitled'}`,
       '',
       `- **Page ID**: \`${page.id}\``,
       `- **Slug ID**: \`${page.slugId}\``,
       `- **Space**: ${spaceObj?.name || 'Unknown'} (\`${page.spaceId}\`)`,
       `- **Parent Page ID**: \`${page.parentPageId ?? 'none'}\``,
-      `- **URL**: ${pageUrl}`,
-      `- **Can Edit**: ${canEdit}`,
-      `- **Updated At**: ${this.toIsoString(page.updatedAt)}`,
-      '',
-      '---',
-      '',
-      markdownBody,
-    ]
-      .join('\n')
-      .trimEnd();
+    ];
+
+    if (rowContext) {
+      lines.push(rowContext.parentBaseLine);
+      lines.push(rowContext.baseRowIdLine);
+    }
+    if (embeddedBaseIds.length > 0) {
+      lines.push(
+        `- **Embedded Base IDs**: ${embeddedBaseIds.map((id) => `\`${id}\``).join(', ')}`,
+      );
+    }
+
+    lines.push(`- **URL**: ${pageUrl}`);
+    lines.push(`- **Can Edit**: ${canEdit}`);
+    lines.push(`- **Updated At**: ${this.toIsoString(page.updatedAt)}`);
+
+    if (rowContext) {
+      lines.push('');
+      lines.push(rowContext.rowPropertiesMarkdown);
+    }
+
+    lines.push('');
+    lines.push('---');
+    lines.push('');
+    lines.push(markdownBody);
+
+    return lines.join('\n').trimEnd();
   }
 
   private async createPage(
@@ -391,6 +487,11 @@ export class OpenMcpToolsService {
       String(args.pageId).trim(),
       workspace.id,
     );
+    if ((page as any).isBase && content !== undefined) {
+      throw new BadRequestException(
+        'Cannot update Markdown content on a Base page; use create_base_row, update_base_row, or update_base_property to modify Base data, or omit content to update only title/icon.',
+      );
+    }
     await this.pageAccessService.validateCanEdit(page, user);
 
     const updated = await this.pageService.update(
@@ -457,6 +558,10 @@ export class OpenMcpToolsService {
         lines.push(`### ${item.title || 'Untitled'}`);
         lines.push(`- **Page ID**: \`${item.id}\``);
         lines.push(`- **Slug ID**: \`${item.slugId}\``);
+        if ((item as any).isBase) {
+          lines.push('- **Type**: Base');
+          lines.push('- **Is Base**: true');
+        }
         lines.push(`- **Parent Page ID**: \`${item.parentPageId ?? 'none'}\``);
         lines.push(`- **Updated At**: ${this.toIsoString(item.updatedAt)}`);
         lines.push(`- **URL**: ${pageUrl}`);
@@ -517,6 +622,10 @@ export class OpenMcpToolsService {
         lines.push(`${idx + 1}. **${child.title || 'Untitled'}**`);
         lines.push(`   - **Page ID**: \`${child.id}\``);
         lines.push(`   - **Slug ID**: \`${child.slugId}\``);
+        if ((child as any).isBase) {
+          lines.push('   - **Type**: Base');
+          lines.push('   - **Is Base**: true');
+        }
         lines.push(`   - **Has Children**: ${Boolean(child.hasChildren)}`);
         lines.push(`   - **Updated At**: ${this.toIsoString(child.updatedAt)}`);
       });
@@ -536,6 +645,11 @@ export class OpenMcpToolsService {
       String(args.pageId).trim(),
       workspace.id,
     );
+    if ((page as any).isBase) {
+      throw new BadRequestException(
+        'Duplicating a Base page directly is not supported; use create_base to create a new Base.',
+      );
+    }
 
     await this.pageAccessService.validateCanView(page, user);
     const ability = await this.spaceAbility.createForUser(user, page.spaceId);
@@ -587,6 +701,11 @@ export class OpenMcpToolsService {
       String(args.targetSpaceId),
       workspace.id,
     );
+    if ((page as any).isBase) {
+      throw new BadRequestException(
+        'Duplicating a Base page directly is not supported; use create_base to create a new Base.',
+      );
+    }
 
     await this.pageAccessService.validateCanView(page, user);
     const [sourceAbility, targetAbility] = await Promise.all([
@@ -1422,7 +1541,7 @@ export class OpenMcpToolsService {
   }
 
   private renderProsemirrorToMarkdown(content: any): string {
-    return jsonToMarkdown(getProsemirrorContent(content)).trim();
+    return renderProsemirrorToMarkdownWithBaseEmbeds(content).markdown;
   }
 
   private async markdownToProsemirrorJsonString(

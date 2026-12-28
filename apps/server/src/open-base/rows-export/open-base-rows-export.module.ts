@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Global, Module } from '@nestjs/common';
 import { PageModule } from '../../core/page/page.module';
 import { OpenBaseExportController } from './controllers/open-base-export.controller';
 import {
@@ -9,6 +9,7 @@ import { OpenBaseRowsRepo } from './repos/open-base-rows.repo';
 import { OpenBaseExportService } from './services/open-base-export.service';
 import { OpenBaseRowsService } from './services/open-base-rows.service';
 
+@Global()
 @Module({
   imports: [PageModule],
   controllers: [OpenBaseRowsController, OpenBaseExportController],

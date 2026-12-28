@@ -14,7 +14,7 @@ tags:
 
 - **Status**: Approved
 - **Issue**: `#15`
-- **Architecture Decision Record**: [ADR-0001: Clean-Room Open MCP Architecture](./adr-0001-open-mcp-architecture.md)
+- **Architecture Decision Record**: [ADR-0001: Clean-Room Open MCP Architecture](./adr-0001-open-mcp-architecture.md) (extended in `v1.4.0` by [ADR-0003](../v1-4-0/adr-0003-open-mcp-base-integration.md) and [Open MCP Base Integration Specification](../v1-4-0/spec-open-mcp-base.md))
 - **License**: GNU AGPL-3.0 (Clean-Room — **NEVER** read, copy from, or modify `apps/client/src/ee/*`, `apps/server/src/ee/*`, or `packages/ee/*`)
 
 ---

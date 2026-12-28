@@ -23,7 +23,7 @@ const ATTACHMENT_OK_ID = '01950000-0000-7000-8000-000000000040';
 const ATTACHMENT_RESTRICTED_ID = '01950000-0000-7000-8000-000000000041';
 const BASE_URL = 'https://docs.example.com';
 
-const EXPECTED_20_TOOLS = [
+const EXPECTED_35_TOOLS = [
   'search_pages',
   'get_page',
   'create_page',
@@ -44,6 +44,21 @@ const EXPECTED_20_TOOLS = [
   'search_attachments',
   'list_workspace_members',
   'get_current_user',
+  'list_bases',
+  'get_base',
+  'query_base_rows',
+  'get_base_row',
+  'export_base_csv',
+  'create_base',
+  'convert_page_to_base',
+  'create_base_property',
+  'update_base_property',
+  'move_base_property',
+  'create_base_view',
+  'update_base_view',
+  'create_base_row',
+  'update_base_row',
+  'move_base_row',
 ] as const;
 
 function buildAuthContext(
@@ -123,7 +138,7 @@ async function sendRpcRequest(
   }
 }
 
-describe('OpenMcpToolsService & 20-Tool Catalog', () => {
+describe('OpenMcpToolsService & 35-Tool Catalog', () => {
   let pageService: Record<string, jest.Mock>;
   let pageRepo: Record<string, jest.Mock>;
   let pagePermissionRepo: Record<string, jest.Mock>;
@@ -261,9 +276,9 @@ describe('OpenMcpToolsService & 20-Tool Catalog', () => {
   });
 
   describe('Tool catalog & annotations metadata', () => {
-    it('defines the exact 20 tools (10 read, 10 write) with non-destructive annotations', async () => {
+    it('defines the exact 35 tools (15 read, 20 write) with non-destructive annotations and zero delete tools', async () => {
       expect(OPEN_MCP_TOOL_DEFINITIONS.map((d) => d.name)).toEqual(
-        EXPECTED_20_TOOLS,
+        EXPECTED_35_TOOLS,
       );
 
       const readDefs = OPEN_MCP_TOOL_DEFINITIONS.filter(
@@ -272,8 +287,11 @@ describe('OpenMcpToolsService & 20-Tool Catalog', () => {
       const writeDefs = OPEN_MCP_TOOL_DEFINITIONS.filter(
         (d) => d.requiredScope === 'write',
       );
-      expect(readDefs).toHaveLength(10);
-      expect(writeDefs).toHaveLength(10);
+      expect(readDefs).toHaveLength(15);
+      expect(writeDefs).toHaveLength(20);
+      expect(
+        OPEN_MCP_TOOL_DEFINITIONS.filter((d) => d.name.startsWith('delete_')),
+      ).toHaveLength(0);
 
       for (const def of readDefs) {
         expect(def.annotations).toEqual({
@@ -295,7 +313,7 @@ describe('OpenMcpToolsService & 20-Tool Catalog', () => {
         buildAuthContext(),
         'tools/list',
       );
-      expect(rpcRes.result.tools).toHaveLength(20);
+      expect(rpcRes.result.tools).toHaveLength(35);
     });
   });
 

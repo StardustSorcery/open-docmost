@@ -287,7 +287,7 @@ describe('OpenMcpController (Streamable HTTP /mcp)', () => {
       expect(res.statusCode).toBe(406);
     });
 
-    it('handles tools/list and returns all 20 Docmost MCP tools', async () => {
+    it('handles tools/list and returns all 35 Docmost MCP tools', async () => {
       const res = await app.inject({
         method: 'POST',
         url: '/mcp',
@@ -302,7 +302,7 @@ describe('OpenMcpController (Streamable HTTP /mcp)', () => {
 
       expect(res.statusCode).toBe(200);
       const body = res.json();
-      expect(body.result.tools).toHaveLength(20);
+      expect(body.result.tools).toHaveLength(35);
       const returnedNames = body.result.tools.map((t: any) => t.name);
       expect(returnedNames).toEqual(
         OPEN_MCP_TOOL_DEFINITIONS.map((d) => d.name),
@@ -423,7 +423,7 @@ describe('OpenMcpController (Streamable HTTP /mcp)', () => {
       expect(listRes.statusCode).toBe(200);
       expect(listRes.headers['content-type']).toContain('application/json');
       const listBody = listRes.json();
-      expect(listBody.result.tools).toHaveLength(20);
+      expect(listBody.result.tools).toHaveLength(35);
       expect(listBody.result.tools.map((t: any) => t.name)).toEqual(
         OPEN_MCP_TOOL_DEFINITIONS.map((d) => d.name),
       );
